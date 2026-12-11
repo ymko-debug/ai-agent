@@ -6,7 +6,18 @@ import os
 # Ensure project root is in sys.path
 sys.path.insert(0, os.getcwd())
 
-from core.browser import scrape_url_with_playwright, _ensure_browser, _page
+# QUARANTINED (2026-12-11): this file references _ensure_browser and _page,
+# which no longer exist in core.browser, so it broke pytest collection for
+# the whole suite. Kept (not deleted) as a record of the old browser engine;
+# rewrite against the current core.browser API before re-enabling.
+pytestmark = pytest.mark.skip(
+    reason="stale: references removed core.browser._ensure_browser/_page"
+)
+
+try:
+    from core.browser import scrape_url_with_playwright, _ensure_browser, _page
+except ImportError:  # names removed — tests above are skipped anyway
+    scrape_url_with_playwright = _ensure_browser = _page = None
 
 class TestUnifiedBrowser:
     """

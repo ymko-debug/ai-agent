@@ -31,6 +31,10 @@ from core.config import (
     MAX_TOOLS_PER_ROUND,
     SCRAPE_CHAR_LIMIT,
     SYSTEM_PROMPT,
+    ENABLE_LEADS,
+    ENABLE_REGISTRATION,
+    ENABLE_META_SKILLS,
+    ENABLE_RANK_GALLERIES,
 )
 from core.db import (
     load_history,
@@ -58,6 +62,32 @@ logger = logging.getLogger(__name__)
 # imported from core.config
 TOOLS_REGISTRY     = Path("tools_registry.json")
 SKILLS_DIR         = Path("skills")
+
+# ── Parked features ───────────────────────────────────────────────────────────
+# Code stays in place; entry points return early unless the matching
+# ENABLE_* env flag is set (see core/config.py). The agent is being
+# simplified to its WhatsApp core + document reading.
+PARKED_SKILLS = {
+    "register_on_website": "ENABLE_REGISTRATION",
+    "rank_galleries":      "ENABLE_RANK_GALLERIES",
+}
+
+def _parked_answer(feature: str, flag_name: str) -> Dict[str, Any]:
+    return {
+        "answer": (
+            f"The {feature} feature is currently disabled (parked while the "
+            f"agent is simplified). Set {flag_name}=true to re-enable it."
+        ),
+        "provider": "System",
+        "search_label": "⏸️ parked",
+    }
+
+def _skill_parked(skill_name: str) -> Optional[Dict[str, Any]]:
+    """Return a disabled-answer dict if this skill is parked, else None."""
+    flag_name = PARKED_SKILLS.get(skill_name)
+    if flag_name and not globals().get(flag_name, False):
+        return _parked_answer(skill_name, flag_name)
+    return None
 
 # Tools that receive untrusted external content — sanitize outputs
 _WEB_TOOLS = {"browse", "scrape_url", "web_search"}
@@ -292,14 +322,18 @@ def build_actions_list() -> str:
     lines: List[str] = []
     builtins = [
         ("web_search",         "Search web via Tavily. query"),
-        ("browse",             "Browser navigate/read ONLY. Use THIS to research a page. args: url, action (navigate/read), target (selector for read). FOR ANY INTERACTION (clicking, typing, form filling), YOU MUST USE create_skill."),
+        ("browse",             "Browser navigate/read ONLY. Use THIS to research a page. args: url, action (navigate/read), target (selector for read). Do not click, type, or submit forms."),
         ("scrape_url",         "Scrape page content. url"),
-        ("create_skill",       "Create a specialized Python Skill for a complex task (like registration, form filling, or site-specific automation). skill_name"),
         ("run_skill",          "Run a specialized Python Skill. skill_name, input_data"),
         ("updatecorememory",   "Write fact to memory. namespace, key, value, confidence, source"),
         ("listcorememory",     "Read all memory by namespace"),
         ("deletecorememory",   "Delete memory fact. namespace, key"),
     ]
+    if ENABLE_META_SKILLS:
+        builtins.insert(3, (
+            "create_skill",
+            "Create a specialized Python Skill for a complex task. skill_name",
+        ))
     for name, desc in builtins:
         lines.append(f"- {name}: {desc}")
 
@@ -308,6 +342,8 @@ def build_actions_list() -> str:
             registry = json.loads(TOOLS_REGISTRY.read_text(encoding="utf-8"))
             for skill in registry.get("registered_skills", []):
                 name  = skill.get("name", "unknown")
+                if _skill_parked(name):
+                    continue  # parked feature — don't advertise it
                 short = skill.get("description", "no description").replace("\n", " ").strip()
                 short = (short[:100] + "…") if len(short) > 100 else short
                 lines.append(f"- run_skill('{name}'): {short}")
@@ -324,6 +360,8 @@ def build_actions_list() -> str:
                 pass
         for f in sorted(SKILLS_DIR.glob("*.py")):
             name = f.stem.removeprefix("tools_")
+            if _skill_parked(name):
+                continue  # parked feature — don't advertise it
             if name not in registered:
                 first = f.read_text(encoding="utf-8").split("\n")[0].strip(" #\"'")
                 lines.append(f"- run_skill('{name}') [unregistered]: {first or 'no description'}")
@@ -476,6 +514,9 @@ def dispatch_tool(tool_name: str, tool_input: dict, session_id: str) -> Any:
 
     if tool_name == "run_skill":
         skill_name = tool_input.get("skill_name", "")
+        parked = _skill_parked(skill_name)
+        if parked:
+            return {"success": False, "error": parked["answer"]}
         input_data = tool_input.get("input_data", {})
         # Pass session_id in input_data to isolate Playwright state in subprocess
         result = execute_skill(skill_name, {**input_data, "session_id": session_id})
@@ -491,6 +532,10 @@ def dispatch_tool(tool_name: str, tool_input: dict, session_id: str) -> Any:
         # ─────────────────────────────────────────────────────────────────
 
     if tool_name == "create_skill":
+        if not ENABLE_META_SKILLS:
+            return {"success": False,
+                    "error": _parked_answer("create_skill (meta-skill generation)",
+                                            "ENABLE_META_SKILLS")["answer"]}
         return {"result": run_meta_skill_loop(
             tool_input.get("skill_name", "unnamed"),
             session_id=session_id,
@@ -856,6 +901,19 @@ def process_user_message(
     # Reset stop flag for new task
     clear_stop(session_id)
 
+    # ── Parked features: answer before any DB/LLM work ────────────────────
+    stripped = prompt.strip()
+    if stripped.startswith("/leads") and not ENABLE_LEADS:
+        return _parked_answer("/leads", "ENABLE_LEADS")
+    if stripped.startswith("/add_skill") and not ENABLE_META_SKILLS:
+        return _parked_answer("/add_skill (meta-skill generation)",
+                              "ENABLE_META_SKILLS")
+    if not ENABLE_REGISTRATION and re.search(
+        r"(register|sign[\s-]?up|create\s+an?\s+account|sign\s+me\s+up)",
+        prompt, re.IGNORECASE,
+    ):
+        return _parked_answer("website registration", "ENABLE_REGISTRATION")
+
     if is_over_daily_limit():
         return {"answer": f"Daily call limit ({DAILY_CALL_LIMIT}) reached. Resets at midnight.",
                 "provider": "Blocked", "search_label": "⛔ limit"}
@@ -866,9 +924,13 @@ def process_user_message(
     RESUME_WORDS = r"^(continue|proceed|go ahead|yes|do it|try again|ok|okay|next)[\s!.]*$"
 
     if active and re.match(RESUME_WORDS, prompt.strip(), re.IGNORECASE):
+        parked = _skill_parked(active["task_type"])
+        if parked:
+            clear_active_task(session_id)
+            return parked
         logger.info("HITL: Resuming task '%s' for session %s", active['task_type'], session_id)
         # Execute the saved skill again
-        result = _execute_skill(active["task_type"], active["task_input"])
+        result = execute_skill(active["task_type"], active["task_input"])
         inner  = result.get("result", result) if isinstance(result, dict) else result
 
         # Clear if success
@@ -1047,7 +1109,7 @@ def process_user_message(
             # ── Execute skill ───────────────────────────────────────────────────
             logger.info("Router: registering at %s", reg_url)
             save_active_task(session_id, skill_name, skill_input)
-            result = _execute_skill(skill_name, skill_input)
+            result = execute_skill(skill_name, skill_input)
             inner  = result.get("result", result) if isinstance(result, dict) else result
 
             # ── Human-language response — never raw JSON ────────────────────────

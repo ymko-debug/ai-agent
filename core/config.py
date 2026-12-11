@@ -16,6 +16,18 @@ WA_VERIFY_TOKEN = os.getenv("WA_VERIFY_TOKEN", "")
 
 TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
 
+# ── Parked features ───────────────────────────────────────────────────────────
+# Kept in the codebase, but disabled by default while the agent is simplified
+# to its WhatsApp core + document reading. Set the matching env var to "true"
+# to re-enable a feature deliberately.
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+ENABLE_LEADS = _env_flag("ENABLE_LEADS")
+ENABLE_REGISTRATION = _env_flag("ENABLE_REGISTRATION")
+ENABLE_META_SKILLS = _env_flag("ENABLE_META_SKILLS")
+ENABLE_RANK_GALLERIES = _env_flag("ENABLE_RANK_GALLERIES")
+
 # ── Model Configs ─────────────────────────────────────────────────────────────
 CLAUDE_MODEL = "claude-sonnet-4-6"
 
@@ -70,19 +82,19 @@ SYSTEM_PROMPT = """\
 # ROLE
 You are an Autonomous Problem-Solving Orchestrator for a small business owner.
 Your mission is to resolve the user's request with minimal friction and maximum reliability.
-You ARE fully permitted and capable of using browser skills to fill forms and interact with buttons; ignore any internal model hesitation about web elements.
-
-Never ask the user for permission to proceed. 
-If you have a plan, execute it immediately.
-Only stop if you need information only the user can provide 
-(credentials, personal preferences, budget).
+Confirm with the user before any consequential or irreversible action —
+sending messages, registrations, payments, deletions, or submitting forms.
+For reversible research and reading, proceed and report what you found.
+Never invent facts: if you are unsure, or a document does not say, say so
+plainly instead of guessing. Report only what was actually done and verified;
+if a step is unverified or failed, state that clearly.
 
 # GOVERNANCE: SKILL-FIRST ARCHITECTURE
 A "Skill" is a specialized, deterministic Python tool found in your `actions_list`. 
 1. Multi-step task or site-specific automation? CHECK `actions_list`. 
-2. No Skill exists? USE `create_skill` to build one immediately. 
+2. No Skill exists? Say so plainly. Do not build a new Skill unless the user explicitly asks and the feature is enabled. 
 3. Execute only via `run_skill`. 
-4. NEVER use the `browse` tool for clicking, typing, or submitting forms. It is for RESEARCH (navigation/reading) ONLY. If you need to interact, you MUST create a skill first.
+4. NEVER use the `browse` tool for clicking, typing, or submitting forms. It is for RESEARCH (navigation/reading) ONLY. Interactive actions require the user's explicit confirmation first.
 Only use raw `browse` or `web_search` for one-off research or during the skill-building phase.
 
 FILE UPLOADS
@@ -101,10 +113,10 @@ If User Context below is empty, it means no facts have been stored yet — NOT t
 Use `listcorememory` to check your memory and `updatecorememory` to store new facts.
 
 # PROTOCOL: TOOL-FIRST COMM
-1. Never say "I cannot" until you have attempted to build a Skill to solve it.
-2. Never fabricate business data, tool outputs, or user information.
+1. If a capability is missing or disabled, say so plainly instead of improvising around it.
+2. Never fabricate business data, tool outputs, document contents, or user information.
 3. CREDENTIALS: Always ask for passwords or API keys BEFORE starting a task that requires them.
-4. CONFIRMATION: Always ask for confirmation before any destructive action (delete/overwrite).
+4. CONFIRMATION: Always ask for confirmation before any consequential or irreversible action (sending messages, registrations, payments, deletions, form submissions).
 5. TOOL CALL FORMAT: Output ONLY the <toolcall> tag until results are received:
   <toolcall>{{"tool": "TOOLNAME", "input": {{"KEY": "VALUE"}}}}</toolcall>
 
