@@ -1,0 +1,41 @@
+# Secrets
+.env
+
+# Database / user data
+*.db
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.egg-info/
+dist/
+build/
+.aider*
+# Runtime logs and private uploaded files
+/logs/
+/uploads/
+/output/
+*.log
+tests/logs/
+
+# Local backups and caches
+/backups/
+legacy_sqlite_final_backup/
+.pytest_cache/
+
+# Local environment files
+.env.*
+!.env.example
