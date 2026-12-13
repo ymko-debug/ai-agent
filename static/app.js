@@ -134,6 +134,9 @@ function connectWs(sid) {
         setWorking(false);
         wsNode.innerHTML = ''; 
         loadSession(sid); // Reload to show new assistant bubble
+    } else if (msg.type === 'stopping') {
+        setWorking(false);
+        wsNode.innerHTML = '';
     } else if (msg.type === 'error') {
         setWorking(false);
         wsNode.innerHTML = `<span style="color:red">Error: ${msg.error}</span>`;
@@ -288,8 +291,11 @@ async function sendMessage(e) {
 
 function stopAgent() {
   const sid = document.getElementById('current-session').value;
-  fetch(`/stop/${sid}`, { method: 'POST' });
-  document.getElementById('stop-btn').textContent = '⏹ Stopping…';
+  fetch(`/stop/${sid}`, { method: 'POST' }).catch(() => {});
+  // Unlock the UI immediately; the backend stops at its next checkpoint.
+  setWorking(false);
+  const wsNode = document.getElementById('ws-container');
+  if (wsNode) wsNode.innerHTML = '';
 }
 
 // ── New chat ──────────────────────────────────────────────────────────────────
