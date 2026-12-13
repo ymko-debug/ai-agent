@@ -19,7 +19,7 @@ NEMOTRON_PROMPT = (
     "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
 )
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
-MODEL_NAME = "nvidia/nemotron-parse"  # maps to latest stable on NIM
+MODEL_NAME = os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 MAX_TOKENS = 4096   # NVIDIA recommended max for dense pages
 RENDER_DPI = 250    # 250 DPI → ~2065×1476 for A4, within model's 1664×2048 bounds
 MAX_RETRIES = 3
@@ -77,7 +77,7 @@ def _parse_output(raw: str) -> str:
 
 
 def _call_api_with_retry(client: OpenAI, b64_img: str, mode: str = "markdown_bbox") -> str:
-    """Call NVIDIA hosted NIM (integrate.api.nvidia.com) with correct tools format."""
+    """OCR one page image with the NVIDIA vision model."""
     last_error = None
     for attempt in range(MAX_RETRIES):
         try:
@@ -86,30 +86,14 @@ def _call_api_with_retry(client: OpenAI, b64_img: str, mode: str = "markdown_bbo
                 messages=[{
                     "role": "user",
                     "content": [
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{b64_img}"
-                            }
-                        }
-                    ]
-                }],
-                tools=[{
-                    "type": "function",
-                    "function": {
-                        "name": mode,  # "markdown_bbox", "markdown_no_bbox", or "detection_only"
-                        "description": "Document extraction mode",
-                        "parameters": {}
-                    }
+                        {"type": "text", "text": "Extract all text from this document page exactly as written, preserving reading order, numbers and tables. Return only the extracted text."},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}},
+                    ],
                 }],
                 max_tokens=MAX_TOKENS,
                 temperature=0.0,
             )
-            msg = response.choices[0].message
-            # Tool call response carries the structured output
-            if msg.tool_calls and len(msg.tool_calls) > 0:
-                return msg.tool_calls[0].function.arguments
-            return msg.content or ""
+            return response.choices[0].message.content or ""
         except Exception as e:
             last_error = e
             if attempt < MAX_RETRIES - 1:
@@ -133,11 +117,6 @@ def run(input_data: Dict[str, Any]) -> Dict[str, Any]:
     if not filepath or not os.path.exists(filepath):
         return {"status": "failed", "error": f"File not found: {filepath}"}
 
-    try:
-        client = _get_client()
-    except ValueError as e:
-        return {"status": "failed", "error": str(e)}
-
     # Determine which pages to process
     try:
         doc = fitz.open(filepath)
@@ -150,6 +129,27 @@ def run(input_data: Dict[str, Any]) -> Dict[str, Any]:
     pages_to_process = requested_pages if requested_pages is not None else list(range(total_pages))
     return_raw = input_data.get("raw", False)
     mode = input_data.get("mode", "markdown_bbox")
+
+    # Digital PDFs carry a text layer — read it directly, no OCR needed.
+    try:
+        doc = fitz.open(filepath)
+        layer_text = []
+        for page_num in pages_to_process:
+            t = doc.load_page(page_num).get_text().strip()
+            if len(t) >= 40:
+                layer_text.append(f"--- Page {page_num + 1} ---\n{t}")
+        doc.close()
+        if layer_text and len(layer_text) == len(pages_to_process):
+            return {"status": "success", "text": "\n\n".join(layer_text),
+                    "pages_processed": len(layer_text), "total_pages": total_pages,
+                    "errors": None}
+    except Exception:
+        pass
+
+    try:
+        client = _get_client()
+    except ValueError as e:
+        return {"status": "failed", "error": str(e)}
 
     all_text: List[str] = []
     errors: List[str] = []
