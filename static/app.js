@@ -367,3 +367,48 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('stop-btn').addEventListener('click', stopAgent);
 
 });
+
+// ── Voice input (Chrome speech recognition, Ukrainian) ──────────────────────
+(function initVoiceInput() {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const micBtn = document.getElementById('mic-btn');
+  const input = document.getElementById('msg-input');
+  if (!Recognition || !micBtn || !input) return;
+  micBtn.hidden = false;
+  let recognition = null;
+  let listening = false;
+  let baseText = '';
+
+  micBtn.addEventListener('click', () => {
+    if (listening) { recognition.stop(); return; }
+    recognition = new Recognition();
+    recognition.lang = 'uk-UA';
+    recognition.interimResults = true;
+    recognition.continuous = true;
+    baseText = input.value ? input.value.replace(/\s+$/, '') + ' ' : '';
+    recognition.onresult = (event) => {
+      let finalText = '';
+      let interimText = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        if (result.isFinal) finalText += result[0].transcript;
+        else interimText += result[0].transcript;
+      }
+      if (finalText) baseText += finalText;
+      input.value = baseText + interimText;
+      input.dispatchEvent(new Event('input'));
+    };
+    recognition.onend = () => {
+      listening = false;
+      micBtn.classList.remove('recording');
+      input.focus();
+    };
+    recognition.onerror = () => {
+      listening = false;
+      micBtn.classList.remove('recording');
+    };
+    recognition.start();
+    listening = true;
+    micBtn.classList.add('recording');
+  });
+})();
