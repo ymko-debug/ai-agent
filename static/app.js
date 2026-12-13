@@ -179,7 +179,6 @@ document.addEventListener('upload:staged', ({ detail: { file } }) => {
     document.querySelector('[data-role="file-badge-name"]').textContent = file.name;
     document.querySelector('[data-role="file-badge-size"]').textContent = formatFileSize(file.size);
     badge.hidden = false;
-    document.getElementById('upload-popup').classList.add('hidden');
 });
 
 document.addEventListener('upload:cleared', () => {
@@ -320,9 +319,6 @@ function newChat() {
 
 // Old File upload removed
 
-function toggleUpload() {
-  document.getElementById('upload-popup').classList.toggle('hidden');
-}
 
 // ── Misc ──────────────────────────────────────────────────────────────────────
 
@@ -370,12 +366,4 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('stop-btn').addEventListener('click', stopAgent);
 
-  // Close upload popup when clicking outside
-  document.addEventListener('click', e => {
-    const popup = document.getElementById('upload-popup');
-    const wrap  = document.querySelector('.attach-wrap');
-    if (popup && !popup.classList.contains('hidden') && !wrap.contains(e.target)) {
-      popup.classList.add('hidden');
-    }
-  });
 });

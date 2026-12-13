@@ -1,0 +1,50 @@
+[
+  {
+    "alerted_below": false,
+    "buy_price": 131.89,
+    "currency": "USD",
+    "last_checked": "2026-12-13T22:40:05+00:00",
+    "last_price": 95.68,
+    "market": "US",
+    "name": "Lululemon",
+    "note": "DCF base case, buy at or below",
+    "symbol": "LULU",
+    "change_percent": 1.593
+  },
+  {
+    "alerted_below": false,
+    "buy_price": 280.26,
+    "currency": "USD",
+    "last_checked": "2026-12-13T22:40:05+00:00",
+    "last_price": 207.89,
+    "market": "US",
+    "name": "Adobe",
+    "note": "DCF base case, buy at or below",
+    "symbol": "ADBE",
+    "change_percent": 1.899
+  },
+  {
+    "alerted_below": false,
+    "buy_price": null,
+    "currency": "PLN",
+    "last_checked": "2026-12-13T22:40:05+00:00",
+    "last_price": 129.0,
+    "market": "PL",
+    "name": "Alior Bank",
+    "note": "",
+    "symbol": "ALR.WA",
+    "change_percent": -0.769
+  },
+  {
+    "alerted_below": false,
+    "buy_price": null,
+    "currency": "JPY",
+    "last_checked": "2026-12-13T22:40:05+00:00",
+    "last_price": 112.0,
+    "market": "JP",
+    "name": "Cookpad",
+    "note": "",
+    "symbol": "2193.T",
+    "change_percent": 1.818
+  }
+]

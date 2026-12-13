@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ціни — AI Assistant</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="prices-page">
+  <header class="prices-header">
+    <a class="prices-back" href="/">← Чат</a>
+    <h1>Ціни</h1>
+    <form method="post" action="/prices/check">
+      <button class="btn-check" type="submit">Перевірити зараз</button>
+    </form>
+  </header>
+  <p class="prices-sub">Компанії, за якими ти стежиш, і твої ціни купівлі.</p>
+
+  <div class="prices-list">
+    {% for e in entries %}
+    <div class="price-card">
+      <div class="price-main">
+        <div class="price-name">{{ e.name }}</div>
+        <div class="price-meta">{{ e.symbol }} · {{ markets.get(e.market, e.market) }}</div>
+      </div>
+      <div class="price-now">
+        {% if e.last_price is not none %}
+          <div class="price-value">{{ "%.2f"|format(e.last_price) }} {{ e.currency }}</div>
+        {% else %}
+          <div class="price-value muted">—</div>
+        {% endif %}
+        {% if e.buy_price %}
+          <div class="price-buy">купити до {{ "%.2f"|format(e.buy_price) }} {{ e.currency }}</div>
+        {% else %}
+          <div class="price-buy">ціна купівлі не задана</div>
+        {% endif %}
+      </div>
+      <div class="price-status">
+        {% if e.distance_percent is not none %}
+          {% if e.below_buy %}
+            <span class="badge badge-below">{{ "%.0f"|format(e.distance_percent) }}% нижче ціни купівлі</span>
+          {% else %}
+            <span class="badge badge-above">+{{ "%.0f"|format(e.distance_percent) }}% вище ціни купівлі</span>
+          {% endif %}
+        {% endif %}
+        {% if e.last_checked %}
+          <div class="price-checked">перевірено {{ e.last_checked[:16].replace("T", " ") }} UTC</div>
+        {% endif %}
+      </div>
+      <form method="post" action="/prices/delete" class="price-delete"
+            onsubmit="return confirm('Прибрати {{ e.name }} зі списку?')">
+        <input type="hidden" name="symbol" value="{{ e.symbol }}">
+        <button type="submit" title="Прибрати">✕</button>
+      </form>
+    </div>
+    {% else %}
+    <p class="prices-empty">Список порожній. Додай першу компанію нижче.</p>
+    {% endfor %}
+  </div>
+
+  <form class="prices-add" method="post" action="/prices/add">
+    <h2>Додати компанію</h2>
+    <div class="prices-add-row">
+      <input name="name" placeholder="Назва, напр. Lululemon" required>
+      <input name="symbol" placeholder="Тікер, напр. LULU" required>
+      <select name="market">
+        <option value="US">США</option>
+        <option value="PL">Польща</option>
+        <option value="JP">Японія</option>
+      </select>
+      <input name="buy_price" type="number" step="0.01" min="0" placeholder="Ціна купівлі (необов'язково)">
+      <button class="btn-check" type="submit">Додати</button>
+    </div>
+    <p class="prices-hint">Тікери: США — як є (LULU), Польща — з .WA (ALR.WA), Японія — з .T (2193.T).</p>
+  </form>
+</div>
+</body>
+</html>

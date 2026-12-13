@@ -16,15 +16,16 @@
   <!-- ── SIDEBAR ─────────────────────────────────────────────────────────── -->
   <aside class="sidebar">
     <div class="sidebar-header">
-      <span class="logo"><svg class="logo-mark" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5c7a"/><stop offset="1" stop-color="#3a7bd5"/></linearGradient></defs><rect x="2" y="2" width="44" height="44" rx="13" fill="url(#lg)"/><path d="M24 10l3.2 8.6L36 22l-8.8 3.4L24 34l-3.2-8.6L12 22l8.8-3.4z" fill="#fff"/><circle cx="34.5" cy="33.5" r="3" fill="#ffd9e0"/></svg>AI Assistant</span>
+      <span class="logo"><svg class="logo-mark" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e08a63"/><stop offset="1" stop-color="#c4633f"/></linearGradient></defs><rect x="2" y="2" width="44" height="44" rx="13" fill="url(#lg)"/><path d="M24 10l3.2 8.6L36 22l-8.8 3.4L24 34l-3.2-8.6L12 22l8.8-3.4z" fill="#fff"/><circle cx="34.5" cy="33.5" r="3" fill="#f7e3d3"/></svg>AI Assistant</span>
     </div>
 
     <div class="sidebar-section">
-      <button class="btn-primary full-width" onclick="newChat()">➕ New chat</button>
+      <button class="btn-primary full-width" onclick="newChat()">+&nbsp; New chat</button>
+      <a class="sidebar-nav-link" href="/prices">Ціни</a>
     </div>
 
     <div class="sidebar-section">
-      <div class="section-label">💬 Chats</div>
+      <div class="section-label">Chats</div>
       <div id="session-list">
         {% for sid in sessions %}
         <div class="session-item {% if loop.first %}active{% endif %}" id="session-{{ sid }}"
@@ -55,6 +56,15 @@
     <div class="messages" id="messages">
       <!-- Populated by loadSession() on page load -->
       <!-- WebSocket live update target (inside scroll area) -->
+      <div class="greeting">
+        <h1>Привіт! Чим можу допомогти?</h1>
+        <p>Запитай щось або надішли документ — я прочитаю і поясню.</p>
+        <div class="suggestions">
+          <button type="button" class="suggestion-chip" onclick="document.getElementById('msg-input').value='Поясни простими словами: ';document.getElementById('msg-input').focus()">Поясни простими словами</button>
+          <button type="button" class="suggestion-chip" onclick="document.getElementById('msg-input').value='Підсумуй цей документ';document.getElementById('msg-input').focus()">Підсумуй документ</button>
+          <button type="button" class="suggestion-chip" onclick="document.getElementById('msg-input').value='Що нового сьогодні?';document.getElementById('msg-input').focus()">Що нового сьогодні?</button>
+        </div>
+      </div>
       <div id="ws-container"></div>
     </div>
 
@@ -87,7 +97,7 @@
           data-role="chat-input"
           name="prompt"
           rows="1"
-          placeholder="Message…"
+          placeholder="Напиши повідомлення…"
           autocomplete="off"
         ></textarea>
 
@@ -95,14 +105,8 @@
         <div class="input-actions">
           <!-- left: attach button -->
           <div class="attach-wrap">
-            <button type="button" class="btn-attach" onclick="toggleUpload()">+</button>
-            <div id="upload-popup" class="upload-popup hidden">
-              <div class="upload-popup-title">Attach file</div>
-              <label class="upload-label btn-secondary">
-                📎 Choose file
-                <input type="file" data-role="file-input" accept=".pdf,.jpg,.jpeg,.png,.docx,.csv,.xlsx">
-              </label>
-            </div>
+            <button type="button" class="btn-attach" title="Додати файл" onclick="document.querySelector('[data-role=file-input]').click()">+</button>
+            <input type="file" data-role="file-input" accept=".pdf,.jpg,.jpeg,.png,.docx,.csv,.xlsx" hidden>
           </div>
 
           <!-- right: send button -->

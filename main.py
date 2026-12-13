@@ -313,6 +313,48 @@ async def upload_file(
     asyncio.create_task(run())
     return JSONResponse({"ok": True, "filename": safe_name})
 
+# ── Prices (watchlist prototype) ─────────────────────────────────────────────
+from fastapi.responses import RedirectResponse
+from core import prices as price_watch
+
+@app.get("/prices", response_class=HTMLResponse)
+async def prices_page(request: Request):
+    if not _is_authed(request):
+        return HTMLResponse(_login_page(), status_code=200)
+    entries = [dict(e, **price_watch.status_for(e))
+               for e in price_watch.load_watchlist()]
+    return templates.TemplateResponse(request, "prices.html", {
+        "entries": entries, "markets": price_watch.MARKETS,
+    })
+
+@app.post("/prices/check")
+async def prices_check(request: Request):
+    if not _is_authed(request):
+        return _auth_error()
+    await asyncio.to_thread(price_watch.check_all)
+    return RedirectResponse("/prices", status_code=303)
+
+@app.post("/prices/add")
+async def prices_add(request: Request, name: str = Form(...),
+                     symbol: str = Form(...), market: str = Form("US"),
+                     buy_price: str = Form("")):
+    if not _is_authed(request):
+        return _auth_error()
+    try:
+        target = float(buy_price) if buy_price.strip() else None
+    except ValueError:
+        target = None
+    price_watch.add_entry(name, symbol, market, buy_price=target)
+    await asyncio.to_thread(price_watch.check_all)
+    return RedirectResponse("/prices", status_code=303)
+
+@app.post("/prices/delete")
+async def prices_delete(request: Request, symbol: str = Form(...)):
+    if not _is_authed(request):
+        return _auth_error()
+    price_watch.remove_entry(symbol)
+    return RedirectResponse("/prices", status_code=303)
+
 # ── Health ────────────────────────────────────────────────────────────────────
 @app.get("/health")
 async def health():
