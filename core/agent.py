@@ -3,7 +3,7 @@ core/agent.py — Autonomous agent orchestrator.
 
 New in this version:
   - Atomic writing: No more 'Brain-Damage' if the agent is stopped mid-write
-  - Stop sensitivity: The meta-loop now responds instantly to the 'Stop' button
+  - Stop sensitivity: responds instantly to the 'Stop' button
   - Signal-based decoupling: Moved stop flags to core.signals to prevent circular imports
 """
 
@@ -31,10 +31,6 @@ from core.config import (
     MAX_TOOLS_PER_ROUND,
     SCRAPE_CHAR_LIMIT,
     SYSTEM_PROMPT,
-    ENABLE_LEADS,
-    ENABLE_REGISTRATION,
-    ENABLE_META_SKILLS,
-    ENABLE_RANK_GALLERIES,
 )
 from core.db import (
     load_history,
@@ -47,14 +43,12 @@ from core.llm import route_llm
 from core.search import needs_search, search_web, detect_browser_intent
 from core.browser import run_browser_action, scrape_url_with_playwright
 from core.signals import evict_stop_flag
-from core.meta import run_meta_skill_loop
 from core.memory import (
     format_memory_by_namespace,
     get_session_summary,
     maybe_summarize_session,
     extract_core_facts,
 )
-from leadgen.tools import extract_leads_from_text, save_leads_to_spreadsheet
 
 logger = logging.getLogger(__name__)
 
@@ -62,32 +56,6 @@ logger = logging.getLogger(__name__)
 # imported from core.config
 TOOLS_REGISTRY     = Path("tools_registry.json")
 SKILLS_DIR         = Path("skills")
-
-# ── Parked features ───────────────────────────────────────────────────────────
-# Code stays in place; entry points return early unless the matching
-# ENABLE_* env flag is set (see core/config.py). The agent is being
-# simplified to its WhatsApp core + document reading.
-PARKED_SKILLS = {
-    "register_on_website": "ENABLE_REGISTRATION",
-    "rank_galleries":      "ENABLE_RANK_GALLERIES",
-}
-
-def _parked_answer(feature: str, flag_name: str) -> Dict[str, Any]:
-    return {
-        "answer": (
-            f"The {feature} feature is currently disabled (parked while the "
-            f"agent is simplified). Set {flag_name}=true to re-enable it."
-        ),
-        "provider": "System",
-        "search_label": "⏸️ parked",
-    }
-
-def _skill_parked(skill_name: str) -> Optional[Dict[str, Any]]:
-    """Return a disabled-answer dict if this skill is parked, else None."""
-    flag_name = PARKED_SKILLS.get(skill_name)
-    if flag_name and not globals().get(flag_name, False):
-        return _parked_answer(skill_name, flag_name)
-    return None
 
 # Tools that receive untrusted external content — sanitize outputs
 _WEB_TOOLS = {"browse", "scrape_url", "web_search"}
@@ -329,11 +297,6 @@ def build_actions_list() -> str:
         ("listcorememory",     "Read all memory by namespace"),
         ("deletecorememory",   "Delete memory fact. namespace, key"),
     ]
-    if ENABLE_META_SKILLS:
-        builtins.insert(3, (
-            "create_skill",
-            "Create a specialized Python Skill for a complex task. skill_name",
-        ))
     for name, desc in builtins:
         lines.append(f"- {name}: {desc}")
 
@@ -342,8 +305,6 @@ def build_actions_list() -> str:
             registry = json.loads(TOOLS_REGISTRY.read_text(encoding="utf-8"))
             for skill in registry.get("registered_skills", []):
                 name  = skill.get("name", "unknown")
-                if _skill_parked(name):
-                    continue  # parked feature — don't advertise it
                 short = skill.get("description", "no description").replace("\n", " ").strip()
                 short = (short[:100] + "…") if len(short) > 100 else short
                 lines.append(f"- run_skill('{name}'): {short}")
@@ -360,8 +321,6 @@ def build_actions_list() -> str:
                 pass
         for f in sorted(SKILLS_DIR.glob("*.py")):
             name = f.stem.removeprefix("tools_")
-            if _skill_parked(name):
-                continue  # parked feature — don't advertise it
             if name not in registered:
                 first = f.read_text(encoding="utf-8").split("\n")[0].strip(" #\"'")
                 lines.append(f"- run_skill('{name}') [unregistered]: {first or 'no description'}")
@@ -514,9 +473,6 @@ def dispatch_tool(tool_name: str, tool_input: dict, session_id: str) -> Any:
 
     if tool_name == "run_skill":
         skill_name = tool_input.get("skill_name", "")
-        parked = _skill_parked(skill_name)
-        if parked:
-            return {"success": False, "error": parked["answer"]}
         input_data = tool_input.get("input_data", {})
         # Pass session_id in input_data to isolate Playwright state in subprocess
         result = execute_skill(skill_name, {**input_data, "session_id": session_id})
@@ -530,17 +486,6 @@ def dispatch_tool(tool_name: str, tool_input: dict, session_id: str) -> Any:
             return {"success": False, "error": error_msg, "retry_hint": retry_hint}
         return result
         # ─────────────────────────────────────────────────────────────────
-
-    if tool_name == "create_skill":
-        if not ENABLE_META_SKILLS:
-            return {"success": False,
-                    "error": _parked_answer("create_skill (meta-skill generation)",
-                                            "ENABLE_META_SKILLS")["answer"]}
-        return {"result": run_meta_skill_loop(
-            tool_input.get("skill_name", "unnamed"),
-            session_id=session_id,
-            target_url=tool_input.get("url") or tool_input.get("target_url")
-        )}
 
     if tool_name == "updatecorememory":
         from core.db import upsert_memory_with_embedding, NS_USER
@@ -901,19 +846,6 @@ def process_user_message(
     # Reset stop flag for new task
     clear_stop(session_id)
 
-    # ── Parked features: answer before any DB/LLM work ────────────────────
-    stripped = prompt.strip()
-    if stripped.startswith("/leads") and not ENABLE_LEADS:
-        return _parked_answer("/leads", "ENABLE_LEADS")
-    if stripped.startswith("/add_skill") and not ENABLE_META_SKILLS:
-        return _parked_answer("/add_skill (meta-skill generation)",
-                              "ENABLE_META_SKILLS")
-    if not ENABLE_REGISTRATION and re.search(
-        r"(register|sign[\s-]?up|create\s+an?\s+account|sign\s+me\s+up)",
-        prompt, re.IGNORECASE,
-    ):
-        return _parked_answer("website registration", "ENABLE_REGISTRATION")
-
     if is_over_daily_limit():
         return {"answer": f"Daily call limit ({DAILY_CALL_LIMIT}) reached. Resets at midnight.",
                 "provider": "Blocked", "search_label": "⛔ limit"}
@@ -924,10 +856,6 @@ def process_user_message(
     RESUME_WORDS = r"^(continue|proceed|go ahead|yes|do it|try again|ok|okay|next)[\s!.]*$"
 
     if active and re.match(RESUME_WORDS, prompt.strip(), re.IGNORECASE):
-        parked = _skill_parked(active["task_type"])
-        if parked:
-            clear_active_task(session_id)
-            return parked
         logger.info("HITL: Resuming task '%s' for session %s", active['task_type'], session_id)
         # Execute the saved skill again
         result = execute_skill(active["task_type"], active["task_input"])
@@ -950,197 +878,6 @@ def process_user_message(
             "provider": "HITL Resume",
             "search_label": "🛑 resume fail",
         }
-
-    # /leads
-    if prompt.strip().startswith("/leads"):
-        match = re.search(r"/leads\s+niche=(.+?)\s+location=(.+)", prompt, re.IGNORECASE)
-        if match:
-            niche, location = match.group(1).strip(), match.group(2).strip()
-            raw_context = _cached_search_web(
-                f"top {niche} businesses in {location} contact info directory", max_results=5
-            ) or "No web results found."
-            leads, prov = extract_leads_from_text(
-                raw_context, extra_instructions=f"Focus on {niche} in {location}."
-            )
-            if leads:
-                os.makedirs("output", exist_ok=True)
-                fp   = f"output/leads_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
-                save_leads_to_spreadsheet(leads, fp)
-                body = f"**Extracted {len(leads)} leads using {prov}!**\n\n"
-                body += "".join(
-                    f"- **{l.company}** ({l.name}, {l.title}) "
-                    f"— {l.email or 'No email'} | {l.phone or 'No phone'}\n"
-                    for l in leads
-                )
-                body += f"\n📁 Saved to `{fp}`"
-                return {"answer": body, "provider": prov, "search_label": "🎣 generated leads"}
-            return {"answer": f"No leads found for '{niche}' in '{location}'.",
-                    "provider": "Tools", "search_label": "🎣 no leads"}
-        return {"answer": "Use: `/leads niche=... location=...`",
-                "provider": "System", "search_label": "⚠️ error"}
-
-    # /add_skill
-    if prompt.strip().startswith("/add_skill"):
-        match = re.search(r"/add_skill\s+(.+)", prompt, re.IGNORECASE)
-        if match:
-            raw_input = match.group(1).strip()
-            # Try to extract a URL from the prompt as well
-            url_match = re.search(r'https?://\S+', prompt)
-            target_url = url_match.group(0).rstrip('.,)') if url_match else None
-            
-            skill_name = re.sub(r'https?://\S+', '', raw_input).strip().replace(" ", "_").lower()
-            
-            return {
-                "answer": run_meta_skill_loop(skill_name, target_url=target_url, session_id=session_id),
-                "provider": "Meta Loop",
-                "search_label": "🧠 added skill"
-            }
-        return {"answer": "Use: `/add_skill name [url]`",
-                "provider": "System", "search_label": "⚠️ error"}
-
-    # ── Pre-Flight Task Router ──────────────────────────────────────────────────
-    # Routes by VERB (intent), never by site name.
-    # Works for any website forever — zero code changes needed per new site.
-    TASK_ROUTES = {
-        r"(register|sign[\s-]?up|create\s+an?\s+account|sign\s+me\s+up)": "register_on_website",
-        # Future verbs — uncomment as you build skills:
-        # r"(post|upload|publish).+(artwork|painting|image)":   "post_to_platform",
-        # r"(find|get|scrape).+(leads?|contacts?)":             "lead_gen",
-        # r"(monitor|track|watch|alert).+(price|cost)":         "price_monitor",
-    }
-
-    for pattern, skill_name in TASK_ROUTES.items():
-        if re.search(pattern, prompt, re.IGNORECASE):
-            logger.info("Pre-flight router: '%s' → '%s'", pattern, skill_name)
-
-            from core.db import get_core_memory
-            mem = {e["key"]: e["value"] for e in (get_core_memory() or [])}
-
-            # ── Smart URL inference ─────────────────────────────────────────────
-            url_in_prompt = re.search(r'https?://\S+', prompt)
-
-            if url_in_prompt:
-                # Explicit URL in prompt — use directly
-                reg_url = url_in_prompt.group(0).rstrip('.,)"\' ')
-
-            else:
-                # Extract site name from prompt, then search for the real URL
-                domain_match = re.search(
-                    r'(?:on|at|for|with|to)\s+([\w][\w\s]{1,30}?)(?:\s+now|\s+please|[.,!?]|$)',
-                    prompt, re.IGNORECASE
-                )
-                if domain_match:
-                    site_name = domain_match.group(1).strip()
-                    logger.info("Router: no URL found — searching for '%s' registration page", site_name)
-
-                    # Search for real registration URL
-                    search_result = _cached_search_web(
-                        f"{site_name} artist registration sign up page site:*.com OR site:*.org",
-                        max_results=3
-                    ) or ""
-
-                    # Extract first URL containing registration signals
-                    reg_url = ""
-                    for candidate in re.findall(r'https?://\S+', search_result):
-                        candidate = candidate.rstrip('.,)"\'')
-                        if any(sig in candidate.lower() for sig in
-                               ["/register", "/signup", "/sign-up", "/join",
-                                "/create", "/account", "whysell", "/sell"]):
-                            reg_url = candidate
-                            break
-
-                    # Fallback: take first URL from search if no registration signal found
-                    if not reg_url:
-                        u_match = re.search(r'https?://\S+', search_result)
-                        if u_match:
-                            reg_url = u_match.group(0).rstrip('.,)"\'') + "/register"
-
-                    if not reg_url:
-                        return {
-                            "answer": (
-                                f"I couldn't find the registration page for **{site_name}**. "
-                                f"Please paste the direct URL and I'll register you immediately."
-                            ),
-                            "provider": "Pre-Flight Router",
-                            "search_label": "⚠️ url not found",
-                        }
-                else:
-                    return {
-                        "answer": (
-                            "Which website would you like me to register you on? "
-                            "Please include the site name or URL."
-                        ),
-                        "provider": "Pre-Flight Router",
-                        "search_label": "⚠️ missing target",
-                    }
-
-            # ── Build skill input from memory ───────────────────────────────────
-            skill_input = {
-                "url":        reg_url,
-                "first_name": mem.get("first_name", ""),
-                "last_name":  mem.get("last_name", ""),
-                "email":      mem.get("email", ""),
-                "password": (
-                    mem.get("registration_password") or
-                    mem.get("saatchi_art_password") or
-                    mem.get("password", "")
-                ),
-            }
-
-            # Prompt override — email explicitly in prompt
-            email_in_prompt = re.search(r'[\w.+-]+@[\w-]+\.[\w.]+', prompt)
-            if email_in_prompt:
-                skill_input["email"] = email_in_prompt.group(0)
-
-            # ── Guard: refuse if credentials missing ────────────────────────────
-            missing = []
-            if not skill_input["email"]:    missing.append("email")
-            if not skill_input["password"]: missing.append("password")
-            if missing:
-                return {
-                    "answer": (
-                        f"I need your {' and '.join(missing)} before I can register. "
-                        f"Tell me once and I'll remember it for all future registrations."
-                    ),
-                    "provider": "Pre-Flight Router",
-                    "search_label": "⚠️ missing credentials",
-                }
-
-            # ── Execute skill ───────────────────────────────────────────────────
-            logger.info("Router: registering at %s", reg_url)
-            save_active_task(session_id, skill_name, skill_input)
-            result = execute_skill(skill_name, skill_input)
-            inner  = result.get("result", result) if isinstance(result, dict) else result
-
-            # ── Human-language response — never raw JSON ────────────────────────
-            if isinstance(inner, dict):
-                if inner.get("success"):
-                    clear_active_task(session_id)
-                    ev     = ", ".join(inner.get("evidence", ["completed"]))
-                    unfill = inner.get("unfilled_fields", [])
-                    answer = (
-                        f"✅ Registered successfully!\n\n"
-                        f"**Evidence:** {ev}\n"
-                        f"**Final URL:** {inner.get('final_url', reg_url)}"
-                    )
-                    if unfill:
-                        answer += f"\n\n⚠️ Skipped fields: `{', '.join(unfill)}`"
-                else:
-                    error  = inner.get("error") or inner.get("result", "Unknown error")
-                    hint   = inner.get("retry_hint", "")
-                    unfill = inner.get("unfilled_fields", [])
-                    answer = f"❌ Registration did not complete.\n\n**Reason:** {error}"
-                    if hint:   answer += f"\n**What to check:** {hint}"
-                    if unfill: answer += f"\n**Fields not filled:** `{', '.join(unfill)}`"
-            else:
-                answer = str(inner)
-
-            return {
-                "answer":       answer,
-                "provider":     "Pre-Flight Router",
-                "search_label": "🎯 routed skill",
-            }
-    # ── End Pre-Flight Task Router ──────────────────────────────────────────────
 
     # ── Parallel pre-processing ─────────────────────────────────────────────
     # Summarize, plan, and search/browse run concurrently in a thread pool.

@@ -16,32 +16,11 @@
   <!-- ── SIDEBAR ─────────────────────────────────────────────────────────── -->
   <aside class="sidebar">
     <div class="sidebar-header">
-      <span class="logo">🤖 AI Assistant</span>
+      <span class="logo"><svg class="logo-mark" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5c7a"/><stop offset="1" stop-color="#3a7bd5"/></linearGradient></defs><rect x="2" y="2" width="44" height="44" rx="13" fill="url(#lg)"/><path d="M24 10l3.2 8.6L36 22l-8.8 3.4L24 34l-3.2-8.6L12 22l8.8-3.4z" fill="#fff"/><circle cx="34.5" cy="33.5" r="3" fill="#ffd9e0"/></svg>AI Assistant</span>
     </div>
 
     <div class="sidebar-section">
       <button class="btn-primary full-width" onclick="newChat()">➕ New chat</button>
-      <button class="btn-secondary full-width" onclick="closeBrowser()">🌐 Close browser</button>
-    </div>
-
-    <div class="sidebar-section">
-      <div class="section-label">⚙️ Settings</div>
-
-      <label class="toggle-row">
-        <span>Web search</span>
-        <input type="checkbox" id="use-search" checked>
-        <span class="toggle-slider"></span>
-      </label>
-
-      <div class="field-row">
-        <label for="provider-select">Provider</label>
-        <select id="provider-select" class="select-input">
-          <option value="Auto (Default)">Auto (Default)</option>
-          <option value="Claude">Claude</option>
-          <option value="OpenRouter">OpenRouter</option>
-          <option value="NVIDIA">NVIDIA</option>
-        </select>
-      </div>
     </div>
 
     <div class="sidebar-section">
@@ -61,15 +40,6 @@
         </div>
         {% endfor %}
       </div>
-    </div>
-
-    <div class="sidebar-footer">
-      <div class="key-status">
-        <span>Claude: {{ '✅' if claude_ok else '❌' }}</span>
-        <span>OpenRouter: {{ '✅' if openrouter_ok else '⚠️' }}</span>
-        <span>Tavily: {{ '✅' if tavily_ok else '⚠️' }}</span>
-      </div>
-      <div class="calls-count">Calls today: <strong id="calls-count">{{ calls_today }}</strong> / {{ daily_limit }}</div>
     </div>
   </aside>
 
@@ -95,14 +65,19 @@
 
     <div class="input-bar">
       <!-- file badge stays here, above the form -->
-      <div data-role="file-badge" hidden>
-        <span data-role="file-badge-name"></span>
+      <div data-role="file-badge" class="file-chip file-chip--preview" hidden>
+        <span class="file-chip-icon" data-role="file-badge-icon" aria-hidden="true">📄</span>
+        <span class="file-chip-meta">
+          <span class="file-chip-name" data-role="file-badge-name"></span>
+          <span class="file-chip-size" data-role="file-badge-size"></span>
+        </span>
         <button
           type="button"
-          class="btn-icon"
+          class="file-chip-remove"
           onclick="uploadState.clear()"
           aria-label="Remove attachment"
-        >Remove</button>
+          title="Remove attachment"
+        >✕</button>
       </div>
 
       <form id="chat-form" onsubmit="sendMessage(event)">

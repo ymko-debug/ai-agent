@@ -19,6 +19,48 @@ function renderMessage(text) {
   return escHtml(text).replace(/\n/g, '<br>');
 }
 
+// ── File chips ────────────────────────────────────────────────────────────────
+// Uploaded files render as a distinct card (icon + name + size), never as
+// plain typed text.
+function fileIcon(name) {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  if (ext === 'pdf') return '📕';
+  if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext)) return '🖼️';
+  if (['xls', 'xlsx', 'csv'].includes(ext)) return '📊';
+  if (['doc', 'docx'].includes(ext)) return '📘';
+  return '📄';
+}
+
+function formatFileSize(bytes) {
+  if (!bytes && bytes !== 0) return '';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function fileChipHtml(name, sizeBytes) {
+  const size = formatFileSize(sizeBytes);
+  return `<span class="file-chip">` +
+    `<span class="file-chip-icon" aria-hidden="true">${fileIcon(name)}</span>` +
+    `<span class="file-chip-meta">` +
+      `<span class="file-chip-name">${escHtml(name)}</span>` +
+      (size ? `<span class="file-chip-size">${size}</span>` : '') +
+    `</span></span>`;
+}
+
+// History stores uploads as "...\n\n[Uploaded file: uploads/<name>]".
+// Render that marker as a file chip and the rest as normal text.
+function renderHistoryMessage(m) {
+  const marker = /\[Uploaded file: uploads\/([^\]]+)\]/;
+  const match = (m.content || '').match(marker);
+  if (!match) {
+    return `<div class="message ${m.role}"><div class="bubble">${renderMessage(m.content)}</div></div>`;
+  }
+  const text = m.content.replace(marker, '').trim();
+  const textHtml = text ? `<div class="bubble-text">${renderMessage(text)}</div>` : '';
+  return `<div class="message ${m.role}"><div class="bubble bubble--with-file">${fileChipHtml(match[1])}${textHtml}</div></div>`;
+}
+
 // ── Session management ────────────────────────────────────────────────────────
 
 function loadSession(sid) {
@@ -43,9 +85,7 @@ function loadSession(sid) {
       if (currentSession !== sid) return;
 
       const box = document.getElementById('messages');
-      const historyHtml = (data.messages || []).map(m =>
-        `<div class="message ${m.role}"><div class="bubble">${renderMessage(m.content)}</div></div>`
-      ).join('');
+      const historyHtml = (data.messages || []).map(renderHistoryMessage).join('');
       
       box.innerHTML = historyHtml + '<div id="ws-container"></div>';
       scrollBottom();
@@ -135,9 +175,11 @@ const uploadState = {
 // ── State Listeners ───────────────────────────────────────────────────────────
 document.addEventListener('upload:staged', ({ detail: { file } }) => {
     const badge = document.querySelector('[data-role="file-badge"]');
-    const name = document.querySelector('[data-role="file-badge-name"]');
-    name.textContent = file.name;
+    document.querySelector('[data-role="file-badge-icon"]').textContent = fileIcon(file.name);
+    document.querySelector('[data-role="file-badge-name"]').textContent = file.name;
+    document.querySelector('[data-role="file-badge-size"]').textContent = formatFileSize(file.size);
     badge.hidden = false;
+    document.getElementById('upload-popup').classList.add('hidden');
 });
 
 document.addEventListener('upload:cleared', () => {
@@ -145,6 +187,7 @@ document.addEventListener('upload:cleared', () => {
     const name = document.querySelector('[data-role="file-badge-name"]');
     const fileInput = document.querySelector('[data-role="file-input"]');
     name.textContent = '';
+    document.querySelector('[data-role="file-badge-size"]').textContent = '';
     badge.hidden = true;
     fileInput.value = '';
 });
@@ -180,15 +223,17 @@ async function sendMessage(e) {
 
     if (!prompt && !uploadState.file) return;
 
-    // Show user bubble immediately
+    // Show user bubble immediately — file as a chip, text below it
     const msgs = document.getElementById('messages');
-    let display = prompt;
-    if (uploadState.file) {
-        display = `📎 \`${uploadState.file.name}\`\n\n${prompt}`;
-    }
     const bubbleDiv = document.createElement('div');
     bubbleDiv.className = 'message user';
-    bubbleDiv.innerHTML = `<div class="bubble">${renderMessage(display)}</div>`;
+    if (uploadState.file) {
+        const textHtml = prompt ? `<div class="bubble-text">${renderMessage(prompt)}</div>` : '';
+        bubbleDiv.innerHTML =
+          `<div class="bubble bubble--with-file">${fileChipHtml(uploadState.file.name, uploadState.file.size)}${textHtml}</div>`;
+    } else {
+        bubbleDiv.innerHTML = `<div class="bubble">${renderMessage(prompt)}</div>`;
+    }
     const wsTarget = document.getElementById('ws-container');
     msgs.insertBefore(bubbleDiv, wsTarget);
     scrollBottom();
@@ -280,11 +325,6 @@ function toggleUpload() {
 }
 
 // ── Misc ──────────────────────────────────────────────────────────────────────
-
-function closeBrowser() {
-  fetch('/stop/' + document.getElementById('current-session').value, { method: 'POST' });
-  fetch('/browser/close', { method: 'POST' }).catch(() => {});
-}
 
 function setWorking(v) {
   isWorking = v;

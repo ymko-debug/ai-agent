@@ -43,7 +43,7 @@ ROLE_SYSTEM_PROMPTS = {
     ),
     "planner": (
         "You are a task planner. Output ONLY a numbered list of concrete steps (max 5). "
-        "Each step MUST name a specific tool: web_search, browse, run_skill, create_skill, "
+        "Each step MUST name a specific tool: web_search, browse, run_skill, "
         "updatecorememory. Do NOT ask for clarification. Do NOT say 'I need more info'. "
         "If the task is vague, plan around what you can infer and proceed."
     ),

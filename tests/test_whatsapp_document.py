@@ -1,4 +1,4 @@
-"""WhatsApp document flow + parked-feature tests.
+"""WhatsApp document flow + removed-feature tests.
 
 Everything external is mocked: Meta Graph API download, NVIDIA OCR,
 LLM summarisation, DB history, and the WhatsApp send. No live keys,
@@ -238,34 +238,23 @@ def test_webhook_text_still_reaches_agent():
     assert tasks == [(whatsapp.process_and_reply, ("380501234567", "привіт"))]
 
 
-# ── Parked features ───────────────────────────────────────────────────────────
+# ── Removed features (leadgen / registration / meta-skills / rank_galleries) ──
 
-def test_parked_leads_add_skill_registration():
-    for prompt, flag in [
-        ("/leads niche=galleries location=Vienna", "ENABLE_LEADS"),
-        ("/add_skill my_skill", "ENABLE_META_SKILLS"),
-        ("register me on example.com", "ENABLE_REGISTRATION"),
-    ]:
-        result = agent_mod.process_user_message(prompt, session_id="test-parked")
-        assert "disabled" in result["answer"]
-        assert flag in result["answer"]
-
-
-def test_parked_tools_in_dispatcher_and_actions_list():
-    assert agent_mod.dispatch_tool(
-        "create_skill", {"skill_name": "x"}, "s")["success"] is False
-    assert agent_mod.dispatch_tool(
-        "run_skill", {"skill_name": "rank_galleries", "input_data": {}}, "s"
-    )["success"] is False
-    assert agent_mod.dispatch_tool(
-        "run_skill", {"skill_name": "register_on_website", "input_data": {}}, "s"
-    )["success"] is False
-
+def test_removed_tools_not_offered():
     actions = agent_mod.build_actions_list()
     assert "create_skill" not in actions
     assert "rank_galleries" not in actions
     assert "register_on_website" not in actions
     assert "pdfocrnvidia" in actions  # kept feature still advertised
+
+
+def test_removed_tools_not_dispatchable():
+    result = agent_mod.dispatch_tool("create_skill", {"skill_name": "x"}, "s")
+    assert "Unknown tool" in result.get("error", "")
+    for skill in ("rank_galleries", "register_on_website"):
+        result = agent_mod.dispatch_tool(
+            "run_skill", {"skill_name": skill, "input_data": {}}, "s")
+        assert "not found" in result.get("error", "")
 
 
 def test_system_prompt_has_her_rules_not_autonomy():

@@ -16,18 +16,6 @@ WA_VERIFY_TOKEN = os.getenv("WA_VERIFY_TOKEN", "")
 
 TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
 
-# ── Parked features ───────────────────────────────────────────────────────────
-# Kept in the codebase, but disabled by default while the agent is simplified
-# to its WhatsApp core + document reading. Set the matching env var to "true"
-# to re-enable a feature deliberately.
-def _env_flag(name: str) -> bool:
-    return os.getenv(name, "false").strip().lower() in {"1", "true", "yes", "on"}
-
-ENABLE_LEADS = _env_flag("ENABLE_LEADS")
-ENABLE_REGISTRATION = _env_flag("ENABLE_REGISTRATION")
-ENABLE_META_SKILLS = _env_flag("ENABLE_META_SKILLS")
-ENABLE_RANK_GALLERIES = _env_flag("ENABLE_RANK_GALLERIES")
-
 # ── Model Configs ─────────────────────────────────────────────────────────────
 CLAUDE_MODEL = "claude-sonnet-4-6"
 
