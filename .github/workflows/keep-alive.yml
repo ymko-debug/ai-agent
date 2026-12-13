@@ -1,0 +1,25 @@
+name: Keep Supabase awake
+# Supabase free tier pauses after ~7 days without activity.
+# Ping the agent twice a week; the request wakes Render briefly
+# and touches the database, resetting the inactivity clock.
+on:
+  schedule:
+    - cron: "17 6 * * 1,4"   # Mon & Thu 06:17 UTC
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping agent health endpoint
+        run: |
+          for i in 1 2 3; do
+            if curl -fsS -m 90 https://agent-tikq.onrender.com/health; then
+              echo "OK"
+              exit 0
+            fi
+            echo "retry $i"
+            sleep 20
+          done
+          echo "Agent did not respond"
+          exit 1
