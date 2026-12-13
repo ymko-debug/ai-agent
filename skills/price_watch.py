@@ -27,10 +27,23 @@ def run(input_data: dict) -> dict:
     action = (input_data.get("action") or "list").lower()
 
     if action == "add":
-        name = (input_data.get("name") or "").strip()
-        symbol = (input_data.get("symbol") or "").strip().upper()
+        # Accept the field names models naturally produce, not only ours.
+        name = (input_data.get("name") or input_data.get("company_name")
+                or input_data.get("company") or "").strip()
+        symbol = (input_data.get("symbol") or input_data.get("ticker")
+                  or "").strip().upper()
+        if not name:
+            name = symbol
         market = (input_data.get("market") or "US").upper()
+        market = {"США": "US", "USA": "US", "ПОЛЬЩА": "PL", "POLAND": "PL",
+                  "ЯПОНІЯ": "JP", "JAPAN": "JP"}.get(market, market)
         buy_price = input_data.get("buy_price")
+        if buy_price is None:
+            buy_price = input_data.get("purchase_price")
+        if buy_price is None:
+            buy_price = input_data.get("target_price")
+        if buy_price is None:
+            buy_price = input_data.get("price")
         if not name or not symbol:
             return {"status": "failed",
                     "error": "Потрібні назва компанії і тікер."}
@@ -51,7 +64,8 @@ def run(input_data: dict) -> dict:
         return {"status": "added", "entry": _describe(entry)}
 
     if action == "remove":
-        symbol = (input_data.get("symbol") or "").strip().upper()
+        symbol = (input_data.get("symbol") or input_data.get("ticker")
+                  or "").strip().upper()
         if not symbol:
             return {"status": "failed", "error": "Потрібен тікер."}
         removed = prices.remove_entry(symbol)
