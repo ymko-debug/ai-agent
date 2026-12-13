@@ -18,7 +18,7 @@ async def _run_agent(url: str, user_data: dict) -> str:
     )
     # Canonical LLM initialization using browser-use's own ChatOpenAI wrapper
     llm = ChatOpenAI(
-        model="google/gemini-2.5-flash",
+        model="google/gemini-3-flash-preview",
         base_url="https://openrouter.ai/api/v1",
         api_key=os.getenv("OPENROUTER_API_KEY"),
     )

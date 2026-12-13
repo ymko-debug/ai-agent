@@ -31,12 +31,13 @@ ENABLE_RANK_GALLERIES = _env_flag("ENABLE_RANK_GALLERIES")
 # ── Model Configs ─────────────────────────────────────────────────────────────
 CLAUDE_MODEL = "claude-sonnet-4-6"
 
-OPENROUTER_MODEL_AGENTIC    = "google/gemini-2.5-flash"
+OPENROUTER_MODEL_AGENTIC    = "google/gemini-3-flash-preview"
 OPENROUTER_MODEL_EXTRACTION = "minimax/minimax-m2.5"
 OPENROUTER_MODEL_PLANNER    = "google/gemini-2.5-flash-lite"
-OPENROUTER_MODEL_CHECKER    = "z-ai/glm-4.5-air:free"
+OPENROUTER_MODEL_CHECKER    = "nvidia/nemotron-3.5-lightning:free"
 
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b")
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
+NVIDIA_CHAT_MODEL = os.getenv("NVIDIA_CHAT_MODEL", "moonshotai/kimi-k3.1-pro")
 NVIDIA_ROLES = {"synthesis", "summarize", "research", "deep_plan"}
 
 NVIDIA_MAX_TOKENS = {

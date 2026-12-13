@@ -17,7 +17,7 @@ from .config import (
     CLAUDE_API_KEY, CLAUDE_MODEL,
     OPENROUTER_API_KEY, TASK_MODEL_MAP,
     OPENROUTER_MODEL_AGENTIC, OPENROUTER_MODEL_CHECKER,
-    NVIDIA_API_KEY, NVIDIA_MODEL, NVIDIA_ROLES,
+    NVIDIA_API_KEY, NVIDIA_MODEL, NVIDIA_CHAT_MODEL, NVIDIA_ROLES,
     NVIDIA_MAX_TOKENS, NVIDIA_TEMPS,
     MAX_TOKENS, SYSTEM_PROMPT,
     TEST_MODE,
@@ -172,7 +172,7 @@ def call_nvidia(messages: Messages, task_type: str = "synthesis") -> str:
         timeout=timeout,
     )
     resp = client.chat.completions.create(
-        model=NVIDIA_MODEL,
+        model=NVIDIA_CHAT_MODEL if task_type == "general" else NVIDIA_MODEL,
         messages=[{"role": "system", "content": system_text}] + user_messages,
         max_tokens=NVIDIA_MAX_TOKENS.get(task_type, MAX_TOKENS),
         temperature=NVIDIA_TEMPS.get(task_type, 0.7),
@@ -266,6 +266,13 @@ def route_llm(
                 except Exception as e:
                     logger.warning(f"Gemini Flash NVIDIA fallback failed: {e}")
 
+        # ── General chat: NVIDIA Kimi primary, OpenRouter backup ─────────────
+        if task_type == "general" and NVIDIA_API_KEY:
+            try:
+                return call_nvidia(scoped, task_type=task_type), "NVIDIA/Kimi"
+            except Exception as e:
+                logger.warning(f"NVIDIA Kimi chat failed, falling back to OpenRouter: {e}")
+
         # ── OpenRouter lane: all other task types ─────────────────────────────
         model = TASK_MODEL_MAP.get(task_type, OPENROUTER_MODEL_AGENTIC)
         if model and OPENROUTER_API_KEY:
@@ -283,7 +290,15 @@ def route_llm(
                     except Exception as e2:
                         logger.warning(f"Gemini Flash fallback also failed: {e2}")
 
-        # ── Claude: last resort — only when all OpenRouter models are down ────
+        # ── NVIDIA: free fallback for chat when OpenRouter models are down ───
+        if task_type not in NVIDIA_ROLES and task_type != "general" and NVIDIA_API_KEY:
+            try:
+                logger.warning(f"OpenRouter failed for task_type={task_type} — falling back to NVIDIA")
+                return call_nvidia(scoped, task_type=task_type), "NVIDIA-fallback"
+            except Exception as e:
+                logger.error(f"NVIDIA fallback also failed: {e}")
+
+        # ── Claude: last resort — only when OpenRouter and NVIDIA are down ───
         if CLAUDE_API_KEY:
             try:
                 logger.warning(f"All primary providers failed for task_type={task_type} — falling back to Claude")
