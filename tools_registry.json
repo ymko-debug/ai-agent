@@ -14,6 +14,11 @@
             "name": "pdf_ocr_nvidia",
             "filepath": "skills\\tools_pdf_ocr_nvidia.py",
             "description": "Perform OCR on PDF via NVIDIA API."
+        },
+        {
+            "name": "price_watch",
+            "filepath": "skills\\price_watch.py",
+            "description": "User's stock price watchlist. Use when user asks in chat to add/remove/list/check watched companies or buy prices. input_data: action add|remove|list|check, name, symbol (ticker: US as-is LULU, Poland ALR.WA, Japan 2193.T), market US|PL|JP, buy_price optional. After add, confirm to user what was added and current price vs buy price."
         }
     ]
 }
