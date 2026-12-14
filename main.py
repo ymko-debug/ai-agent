@@ -23,6 +23,7 @@ from core.db import (initdb, save_message, load_history, list_sessions,
 from core.config import (CLAUDE_API_KEY, OPENROUTER_API_KEY, TAVILY_API_KEY,
                          DAILY_CALL_LIMIT, HISTORY_LIMIT, HISTORY_DISPLAY_LIMIT)
 from whatsapp import router as whatsapp_router
+from telegram_bot import router as telegram_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ def _auth_error():
 # ── App setup ────────────────────────────────────────────────────────────────
 app = FastAPI(title="AI Assistant", version="2.1")
 app.include_router(whatsapp_router)
+app.include_router(telegram_router)
 
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "")       # e.g. https://agent-tikq.onrender.com
 ALLOWED_ORIGINS = ["http://localhost:8000", "http://127.0.0.1:8000"]

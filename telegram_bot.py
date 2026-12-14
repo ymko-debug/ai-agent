@@ -1,0 +1,302 @@
+"""Telegram front door for the personal agent.
+
+Prepared 13 Dec 2026 after Meta removed the WhatsApp test number and its
+WhatsApp Business account: the webhook stayed configured, but no number
+was attached to the app, so messages never reached this server.
+
+This module reuses the exact document pipeline built for WhatsApp
+(NVIDIA PDF OCR -> synthesis summary) and the same agent core for text.
+It changes nothing about the WhatsApp path; both routers can coexist.
+
+Configuration (Render -> Environment), all read at call time so tests and
+redeploys pick up fresh values without code changes:
+
+- TELEGRAM_BOT_TOKEN        token from @BotFather (required)
+- TELEGRAM_WEBHOOK_SECRET   any random string; must match the secret_token
+                            given to setWebhook (required)
+- TELEGRAM_ALLOWED_USER_IDS comma-separated numeric Telegram user ids
+                            allowed to use the agent. Until this is set,
+                            the bot only replies with the sender's own id
+                            so it can be copied into Render -- it does not
+                            process messages or documents for anyone.
+
+Setup once the token exists:
+    https://api.telegram.org/bot<TOKEN>/setWebhook
+        ?url=https://agent-tikq.onrender.com/telegram
+        &secret_token=<TELEGRAM_WEBHOOK_SECRET>
+
+Telegram keeps undelivered updates for up to 24 hours and repeats a
+webhook delivery that does not get a 2XX answer, so a sleeping free
+Render instance delays the first reply instead of losing the message.
+Bots can download files of up to 20 MB via getFile.
+"""
+import hmac
+import logging
+import os
+from pathlib import Path, PurePosixPath
+from typing import Optional, Set
+
+import httpx
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
+
+from core.agent import process_user_message
+from core.db import save_message
+from whatsapp import (
+    UPLOAD_DIR,
+    _chunk,
+    _extract_document_text,
+    _safe_upload_name,
+    _save_history_best_effort,
+    _summarize_document_text,
+)
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+_seen_update_ids: Set[int] = set()
+
+
+def _bot_token() -> str:
+    return os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+
+
+def _webhook_secret() -> str:
+    return os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+
+
+def _allowed_user_ids() -> Set[int]:
+    raw = os.getenv("TELEGRAM_ALLOWED_USER_IDS", "")
+    ids = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if part.isdigit():
+            ids.add(int(part))
+    return ids
+
+
+def _api_url(method: str) -> str:
+    return f"https://api.telegram.org/bot{_bot_token()}/{method}"
+
+
+def send_message(chat_id: int, text: str) -> None:
+    """Send a reply, chunked to Telegram's 4096-character limit."""
+    for chunk in _chunk(text, size=4096):
+        try:
+            with httpx.Client(timeout=30) as client:
+                resp = client.post(
+                    _api_url("sendMessage"),
+                    json={"chat_id": chat_id, "text": chunk},
+                )
+            if resp.status_code >= 400:
+                logger.error(
+                    "Telegram sendMessage failed: %s %s",
+                    resp.status_code, resp.text[:300],
+                )
+        except Exception:
+            logger.exception("Telegram sendMessage network error")
+
+
+def download_telegram_file(
+    file_id: str,
+    filename: Optional[str] = None,
+    upload_dir: Path = UPLOAD_DIR,
+) -> Path:
+    """Download a Telegram document via getFile (bots: up to 20 MB).
+
+    Step 1 resolves the file id to a server-side path; step 2 fetches the
+    bytes. Raises on any HTTP failure -- callers turn that into a reply.
+    """
+    with httpx.Client(timeout=60) as client:
+        meta_resp = client.get(_api_url("getFile"), params={"file_id": file_id})
+        meta_resp.raise_for_status()
+        result = meta_resp.json().get("result") or {}
+        file_path = result.get("file_path")
+        if not file_path:
+            raise RuntimeError("Telegram getFile returned no file_path")
+
+        file_resp = client.get(
+            f"https://api.telegram.org/file/bot{_bot_token()}/{file_path}"
+        )
+        file_resp.raise_for_status()
+        content = file_resp.content
+
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest = upload_dir / _safe_upload_name(filename)
+    dest.write_bytes(content)
+    return dest
+
+
+def parse_update(update: dict) -> Optional[dict]:
+    """Normalise a Telegram update to the fields the dispatcher needs."""
+    msg = update.get("message") or update.get("edited_message")
+    if not msg:
+        return None
+    sender = msg.get("from") or {}
+    chat = msg.get("chat") or {}
+    document = msg.get("document") or {}
+    return {
+        "update_id": update.get("update_id"),
+        "user_id": sender.get("id"),
+        "chat_id": chat.get("id"),
+        "text": msg.get("text") or "",
+        "caption": msg.get("caption") or "",
+        "document": document or None,
+        "has_photo": bool(msg.get("photo")),
+    }
+
+
+def process_text_and_reply(chat_id: int, user_id: int, text: str) -> None:
+    session_id = f"tg_{user_id}"
+    try:
+        save_message(session_id, "user", text)
+        result = process_user_message(
+            prompt=text,
+            session_id=session_id,
+            use_search=True,
+            provider_override="Auto (Default)",
+        )
+        answer = result.get("answer", "Sorry, I couldn't process that.")
+        save_message(session_id, "assistant", answer)
+        send_message(chat_id, answer)
+    except Exception:
+        logger.exception("Telegram text processing failed for %s", user_id)
+        send_message(chat_id, "Щось пішло не так. Спробуй, будь ласка, ще раз.")
+
+
+def process_document_and_reply(
+    chat_id: int,
+    user_id: int,
+    file_id: str,
+    filename: Optional[str] = None,
+    caption: str = "",
+    mime_type: str = "",
+) -> None:
+    """Same PDF flow as WhatsApp: download -> OCR -> summary/answer."""
+    session_id = f"tg_{user_id}"
+    display_name = PurePosixPath(filename or "document.pdf").name
+    is_pdf = mime_type == "application/pdf" or display_name.lower().endswith(".pdf")
+    if not is_pdf:
+        send_message(
+            chat_id,
+            "Поки що я вмію читати тільки PDF-документи. "
+            f"Файл «{display_name}» прочитати не зможу — надішли, будь ласка, PDF.",
+        )
+        return
+
+    try:
+        filepath = download_telegram_file(file_id, filename=display_name)
+    except Exception:
+        logger.exception("Telegram document download failed for %s", user_id)
+        send_message(
+            chat_id,
+            "Не вдалося завантажити документ із Telegram. "
+            "Якщо файл більший за 20 МБ, бот його не отримає. "
+            "Спробуй, будь ласка, надіслати його ще раз.",
+        )
+        return
+
+    try:
+        ocr = _extract_document_text(filepath)
+    except Exception as e:
+        logger.exception("Document OCR raised for %s: %s", filepath, e)
+        ocr = {"status": "failed", "error": str(e)}
+
+    if ocr.get("status") != "success" or not (ocr.get("text") or "").strip():
+        send_message(
+            chat_id,
+            f"Отримала документ «{display_name}», але не змогла прочитати його текст. "
+            "Можливо, файл пошкоджений або це скан поганої якості.",
+        )
+        return
+
+    try:
+        answer = _summarize_document_text(ocr["text"], caption, display_name)
+    except Exception:
+        logger.exception("Document summarisation failed for %s", filepath)
+        send_message(
+            chat_id,
+            f"Прочитала документ «{display_name}», але не змогла зробити виклад — "
+            "модель зараз недоступна. Спробуй трохи пізніше.",
+        )
+        return
+
+    _save_history_best_effort(
+        session_id, "user", caption.strip() or f"[Telegram document: {display_name}]"
+    )
+    _save_history_best_effort(session_id, "assistant", answer)
+    send_message(chat_id, answer)
+
+
+def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:
+    parsed = parse_update(update)
+    if not parsed or parsed["chat_id"] is None or parsed["user_id"] is None:
+        return
+    chat_id, user_id = parsed["chat_id"], parsed["user_id"]
+
+    allowed = _allowed_user_ids()
+    if user_id not in allowed:
+        # Setup helper and access control in one: an unknown sender learns
+        # only their own id; nothing is processed for them.
+        background_tasks.add_task(
+            send_message,
+            chat_id,
+            "Цей бот приватний. Твій Telegram ID: "
+            f"{user_id}. Додай його в Render у TELEGRAM_ALLOWED_USER_IDS, "
+            "і я почну відповідати.",
+        )
+        return
+
+    if parsed["document"]:
+        doc = parsed["document"]
+        background_tasks.add_task(
+            process_document_and_reply,
+            chat_id,
+            user_id,
+            doc.get("file_id", ""),
+            doc.get("file_name"),
+            parsed["caption"],
+            doc.get("mime_type", ""),
+        )
+    elif parsed["text"].strip():
+        background_tasks.add_task(
+            process_text_and_reply, chat_id, user_id, parsed["text"]
+        )
+    elif parsed["has_photo"]:
+        background_tasks.add_task(
+            send_message,
+            chat_id,
+            "Фото я поки що читати не вмію — ця функція ще не підключена. "
+            "Можу прочитати PDF-документ, якщо надішлеш його файлом.",
+        )
+    else:
+        background_tasks.add_task(
+            send_message,
+            chat_id,
+            "Напиши текстом або надішли PDF-документ файлом.",
+        )
+
+
+@router.post("/telegram")
+async def receive_update(request: Request, background_tasks: BackgroundTasks):
+    if not _bot_token() or not _webhook_secret():
+        logger.warning("Telegram credentials missing. Rejecting webhook.")
+        raise HTTPException(status_code=503, detail="Telegram integration not configured.")
+
+    secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(secret, _webhook_secret()):
+        logger.warning("Telegram webhook secret mismatch.")
+        raise HTTPException(status_code=403)
+
+    update = await request.json()
+    update_id = update.get("update_id")
+    if update_id is not None:
+        if update_id in _seen_update_ids:
+            return Response(status_code=200)
+        _seen_update_ids.add(update_id)
+        if len(_seen_update_ids) > 1000:
+            _seen_update_ids.clear()
+            _seen_update_ids.add(update_id)
+
+    # Answer Telegram immediately; the work runs after the 200.
+    queue_update(background_tasks, update)
+    return Response(status_code=200)
