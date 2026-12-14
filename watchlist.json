@@ -7,7 +7,7 @@
     "currency": "USD",
     "note": "DCF",
     "last_price": 93.58,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -2.195
   },
@@ -19,7 +19,7 @@
     "currency": "USD",
     "note": "DCF",
     "last_price": 204.93,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -1.424
   },
@@ -31,7 +31,7 @@
     "currency": "USD",
     "note": "DCF",
     "last_price": 123.62,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -3.066
   },
@@ -43,7 +43,7 @@
     "currency": "USD",
     "note": "DCF",
     "last_price": 266.59,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -0.841
   },
@@ -55,7 +55,7 @@
     "currency": "EUR",
     "note": "DCF",
     "last_price": 380.55,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -1.92
   },
@@ -67,7 +67,7 @@
     "currency": "USD",
     "note": "DCF",
     "last_price": 261.85,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -5.075
   },
@@ -79,7 +79,7 @@
     "currency": "DKK",
     "note": "DCF",
     "last_price": 177.9,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": 2.241
   },
@@ -91,7 +91,7 @@
     "currency": "USD",
     "note": "DCF",
     "last_price": 323.2,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -2.348
   },
@@ -103,7 +103,7 @@
     "currency": "USD",
     "note": "DCF",
     "last_price": 659.14,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -4.029
   },
@@ -115,7 +115,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 54.39,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -1.982
   },
@@ -127,7 +127,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 339.82,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -0.547
   },
@@ -139,7 +139,7 @@
     "currency": "EUR",
     "note": "quick estimate 14.12.2026",
     "last_price": 91.75,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": 0.273
   },
@@ -151,7 +151,7 @@
     "currency": "GBp",
     "note": "quick estimate 14.12.2026",
     "last_price": 1989.5,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": 0.025
   },
@@ -163,7 +163,7 @@
     "currency": "PLN",
     "note": "quick estimate 14.12.2026",
     "last_price": 126.0,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -2.326
   },
@@ -175,7 +175,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 348.12,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -0.764
   },
@@ -187,7 +187,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 20.83,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -2.298
   },
@@ -199,7 +199,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 14.24,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -2.063
   },
@@ -211,7 +211,7 @@
     "currency": "JPY",
     "note": "quick estimate 14.12.2026",
     "last_price": 1024.0,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": 1.891
   },
@@ -223,7 +223,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 21.68,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -2.254
   },
@@ -235,7 +235,7 @@
     "currency": "GBp",
     "note": "quick estimate 14.12.2026",
     "last_price": 580.0,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -0.344
   },
@@ -247,7 +247,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 34.52,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": 1.054
   },
@@ -259,7 +259,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 610.31,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -0.005
   },
@@ -271,7 +271,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 51.39,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -2.096
   },
@@ -283,7 +283,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 253.28,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": 0.353
   },
@@ -295,7 +295,7 @@
     "currency": "EUR",
     "note": "quick estimate 14.12.2026",
     "last_price": 44.895,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -1.145
   },
@@ -307,7 +307,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 326.83,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -3.479
   },
@@ -319,7 +319,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 168.14,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -0.902
   },
@@ -331,7 +331,7 @@
     "currency": "EUR",
     "note": "quick estimate 14.12.2026",
     "last_price": 37.96,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -0.328
   },
@@ -343,7 +343,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 38.43,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -2.758
   },
@@ -355,7 +355,7 @@
     "currency": "KRW",
     "note": "quick estimate 14.12.2026",
     "last_price": 1191000.0,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": 2.232
   },
@@ -367,7 +367,7 @@
     "currency": "USD",
     "note": "quick estimate 14.12.2026",
     "last_price": 172.72,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": -0.196
   },
@@ -379,8 +379,56 @@
     "currency": "JPY",
     "note": "quick estimate 14.12.2026",
     "last_price": 7197.0,
-    "last_checked": "2026-12-14T22:48:41+00:00",
+    "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": 1.538
+  },
+  {
+    "name": "Hello Group (MOMO)",
+    "symbol": "MOMO",
+    "market": "US",
+    "buy_price": 4.91,
+    "currency": "USD",
+    "note": "net-net: NCAV/ADS $7.37, Graham max 2/3",
+    "last_price": 4.01,
+    "last_checked": "2026-12-14T22:58:00+00:00",
+    "alerted_below": false,
+    "change_percent": -0.743
+  },
+  {
+    "name": "Cookpad",
+    "symbol": "2193.T",
+    "market": "JP",
+    "buy_price": 113.9,
+    "currency": "JPY",
+    "note": "net-net: NCAV/sh ¥170.90, Graham max 2/3",
+    "last_price": 109.0,
+    "last_checked": "2026-12-14T22:58:00+00:00",
+    "alerted_below": false,
+    "change_percent": -2.679
+  },
+  {
+    "name": "CAR MATE",
+    "symbol": "7297.T",
+    "market": "JP",
+    "buy_price": 1134,
+    "currency": "JPY",
+    "note": "net-net: NCAV/sh ¥1,701, Graham max 2/3",
+    "last_price": 831.0,
+    "last_checked": "2026-12-14T22:58:00+00:00",
+    "alerted_below": false,
+    "change_percent": -0.717
+  },
+  {
+    "name": "NANSIN",
+    "symbol": "7399.T",
+    "market": "JP",
+    "buy_price": 773,
+    "currency": "JPY",
+    "note": "net-net: NCAV/sh ¥1,159, Graham max 2/3",
+    "last_price": 565.0,
+    "last_checked": "2026-12-14T22:58:00+00:00",
+    "alerted_below": false,
+    "change_percent": 1.436
   }
 ]
