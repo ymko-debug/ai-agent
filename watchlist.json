@@ -430,5 +430,16 @@
     "last_checked": "2026-12-14T22:58:00+00:00",
     "alerted_below": false,
     "change_percent": 1.436
+  },
+  {
+    "name": "Microsoft",
+    "symbol": "MSFT",
+    "market": "US",
+    "buy_price": 235.07,
+    "currency": "USD",
+    "note": "DCF",
+    "last_price": null,
+    "last_checked": null,
+    "alerted_below": false
   }
 ]
