@@ -33,7 +33,9 @@ def _japan(code4: str) -> dict:
     r = requests.get(
         f"https://edinetdb.jp/v1/companies/{match['edinet_code']}/financials",
         params={"period": "annual"}, headers=h, timeout=20)
-    data = r.json().get("data") or []
+    payload = r.json()
+    data = payload.get("data") or []
+    snapshot = (payload.get("meta") or {}).get("latest_shares_snapshot") or {}
     if not data:
         return {"error": "EDINET DB не віддав фінансових даних."}
     row = data[-1]
@@ -58,7 +60,8 @@ def _japan(code4: str) -> dict:
     return {"name": match.get("name_en"),
             "current_assets": pick("current_assets", "total_current_assets"),
             "total_liabilities": pick("total_liabilities", "liabilities"),
-            "shares": pick("shares_outstanding_excluding_treasury", "shares_outstanding", "issued_shares"),
+            "shares": (snapshot.get("shares_outstanding_excluding_treasury")
+                       or pick("float_shares", "shares_issued")),
             "period": pick("fiscal_year", "period_end", "fiscal_period_end"),
             "balance_currency": "JPY", "form": None,
             "source": "EDINET DB (офіційні звіти EDINET)"}
