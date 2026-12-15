@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import date
 
 logger = logging.getLogger(__name__)
@@ -91,8 +92,9 @@ def run_gate_check(companies: list[str]) -> dict:
     truncated = len(companies) > MAX_COMPANIES
     companies = companies[:MAX_COMPANIES]
 
-    search_blocks: list[str] = []
-    for company in companies:
+    t_start = time.perf_counter()
+
+    def _search_one(company: str) -> str | None:
         query = (
             f"{company} stock price 52 week high P/E ratio dividend yield "
             f"net income last 5 years revenue debt"
@@ -101,9 +103,14 @@ def run_gate_check(companies: list[str]) -> dict:
             result = search_web(query, max_results=4)
         except Exception as e:  # search must never break the command
             logger.warning("Gate-check search failed for %s: %s", company, e)
-            result = None
-        if result:
-            search_blocks.append(f"### {company}\n{result}")
+            return None
+        return f"### {company}\n{result}" if result else None
+
+    # Parallel searches: 10 companies cost ~1 search of wall time, not 10.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(len(companies), 5)) as pool:
+        search_blocks = [b for b in pool.map(_search_one, companies) if b]
+    t_search = time.perf_counter()
 
     search_available = bool(search_blocks)
     prompt = build_prompt(companies, search_blocks, search_available)
@@ -115,6 +122,7 @@ def run_gate_check(companies: list[str]) -> dict:
         ],
         task_type="general",  # existing routing: Kimi chat, OpenRouter backup
     )
+    t_llm = time.perf_counter()
     if truncated:
         answer = (f"Узяла перші {MAX_COMPANIES} компаній — більше за раз "
                   f"не перевіряю, щоб не плутати цифри.\n\n" + answer)
@@ -132,6 +140,13 @@ def run_gate_check(companies: list[str]) -> dict:
     except Exception as e:
         logger.warning("gate-check sheet write failed: %s", e)
         answer += "\n\n⚠️ У таблицю результат не записався (помилка запису)."
+    logger.info(
+        "gate-check timing: companies=%d search=%.1fs llm=%.1fs sheet=%.1fs "
+        "total=%.1fs provider=%s prompt_chars=%d",
+        len(companies), t_search - t_start, t_llm - t_search,
+        time.perf_counter() - t_llm, time.perf_counter() - t_start,
+        provider, len(prompt),
+    )
     return {
         "answer": answer,
         "provider": provider,
