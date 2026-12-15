@@ -50,6 +50,9 @@ TOOLS = [
  {"type":"function","function":{"name":"read_skill",
   "description":"Read one of your skills by name before doing that task.",
   "parameters":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}},
+ {"type":"function","function":{"name":"screen_companies",
+  "description":"Screen Japanese listed companies for net-net candidates via EDINET DB screener (net_cash_ratio = NCAV / market cap; >=1 price below NCAV, >=1.5 Graham buy zone). Returns candidates; verify each with company_financials at live price before recording.",
+  "parameters":{"type":"object","properties":{"min_ratio":{"type":"number"}},"required":[]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -158,6 +161,27 @@ def _run_inner(name: str, args: dict) -> str:
                 if r["key"] == args["key"]:
                     return r["value"]
             return "Такого скіла ще нема."
+        if name == "screen_companies":
+            import os, requests
+            key = os.getenv("EDINETDB_API_KEY", "")
+            if not key:
+                return "Нема ключа EDINETDB_API_KEY."
+            ratio = float(args.get("min_ratio") or 1.0)
+            r = requests.get("https://edinetdb.jp/v1/screener",
+                params={"net_cash_ratio_gte": ratio, "sort": "net_cash_ratio",
+                        "order": "desc", "limit": 30},
+                headers={"X-API-Key": key}, timeout=30)
+            if r.status_code != 200:
+                return f"Скринер відповів {r.status_code}: {r.text[:200]}"
+            data = r.json()
+            items = data.get("data") or data.get("companies") or data.get("results") or []
+            if not items:
+                return f"Скринер нікого не знайшов (відповідь: {str(data)[:300]})."
+            lines = []
+            for it in items[:30]:
+                lines.append(str({k: it.get(k) for k in
+                    ("name","company_name","code","ticker","net_cash_ratio","market_cap") if it.get(k) is not None}))
+            return "\n".join(lines)
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))
