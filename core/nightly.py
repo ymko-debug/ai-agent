@@ -33,6 +33,7 @@ def _memory_section() -> str:
         rows = get_core_memory()
         if not rows:
             return ""
+        rows = [r for r in rows if r["namespace"] in ("user","agent","corrections")]
         facts = "\n".join(f"- [{r['namespace']}] {r['value']}" for r in rows[:200])
         from core.llm import route_llm
         answer, _ = route_llm([
@@ -62,6 +63,7 @@ def _improvement_section() -> str:
     try:
         from core.db import get_core_memory
         rows = get_core_memory()
+        rows = [r for r in rows if r["namespace"] in ("user","agent","corrections")]
         facts = "\n".join(f"- [{r['namespace']}] {r['value']}" for r in rows[:150])
         from core.llm import route_llm
         answer, _ = route_llm([
