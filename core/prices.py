@@ -70,47 +70,7 @@ def load_watchlist(path: Path = WATCHLIST_PATH) -> list[dict]:
     for d in DEFAULT_WATCHLIST:
         if d["symbol"] not in have:
             entries.append(dict(d))
-    # Sheet thresholds override embedded marks for the same symbol and
-    # add new companies (e.g. Novo, AstraZeneca, Accenture, NXP).
-    # No credentials / read failure -> embedded marks stay, honestly
-    # reported by thresholds_status().
-    try:
-        from core import sheet_thresholds
-        sheet_entries = sheet_thresholds.fetch_thresholds()
-    except Exception as exc:  # never break the price page
-        logger.warning("sheet thresholds unavailable: %s", exc)
-        sheet_entries = None
-    if sheet_entries:
-        by_symbol = {e.get("symbol"): e for e in entries}
-        for t in sheet_entries:
-            existing = by_symbol.get(t["symbol"])
-            if existing is not None:
-                existing.update(buy_price=t["buy_price"],
-                                currency=t.get("currency") or existing.get("currency"),
-                                note=t.get("note", "таблиця"),
-                                signal=t.get("signal"))
-            else:
-                entry = {"name": t["name"], "symbol": t["symbol"],
-                         "market": t.get("market", "US"),
-                         "buy_price": t["buy_price"],
-                         "currency": t.get("currency", ""),
-                         "note": t.get("note", "таблиця"),
-                         "signal": t.get("signal"),
-                         "last_price": None, "last_checked": None,
-                         "alerted_below": False}
-                entries.append(entry)
-                by_symbol[t["symbol"]] = entry
     return entries
-
-
-def thresholds_status() -> dict:
-    """Where buy prices come from right now: sheet or embedded marks."""
-    try:
-        from core import sheet_thresholds
-        return sheet_thresholds.status()
-    except Exception as exc:
-        return {"source": "embedded", "count": 0, "fetched_at": None,
-                "message": f"Пороги вбудовані в код (таблиця недоступна: {exc})."}
 
 
 def save_watchlist(entries: list[dict], path: Path = WATCHLIST_PATH) -> None:
@@ -164,8 +124,10 @@ def check_all(path: Path = WATCHLIST_PATH) -> list[dict]:
     """Fetch fresh prices for every entry, persist, return entries with status."""
     entries = load_watchlist(path)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    for entry in entries:
-        quote = fetch_price(entry["symbol"])
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        quotes = list(pool.map(lambda e: fetch_price(e["symbol"]), entries))
+    for entry, quote in zip(entries, quotes):
         if quote:
             entry["last_price"] = quote["price"]
             if quote["currency"]:
