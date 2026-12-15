@@ -53,3 +53,15 @@ This file contains the specific triggers and commands needed to interact with th
 **How to trigger:** The "Provider Override" dropdown in the Streamlit Sidebar.
 **What it does:**
 By default, the casual chat window uses the "General Lane" which prioritizes: Claude -> OpenRouter -> NVIDIA. If you want to force the chat to use a cheap model or skip Claude entirely, select a different provider from this dropdown.
+
+## Gate-check (відсів компаній)
+
+**Команда:** `відсів: Назва (ТІКЕР), Назва (ТІКЕР)` — до 10 компаній.
+**Приклад:** `відсів: Lululemon (LULU), Adobe (ADBE), Novo Nordisk (NVO)`
+
+Первинний аналіз за методом Баффета: ціна й дата, відсоток нижче річного максимуму,
+збиткові роки за 5 років (збиткові — відмова), P/E окремою цифрою, дивіденд,
+борг відносно операційного прибутку, головний продукт і частка виручки,
+біда зовні чи всередині, вердикт проходить/спостерігати/відмова, рейтинг у кінці.
+Кожна цифра з джерелом; нема даних — так і пише. Без рекомендацій купувати.
+Працює у вебчаті й Telegram (спільний обробник).

@@ -850,6 +850,17 @@ def process_user_message(
         return {"answer": f"Daily call limit ({DAILY_CALL_LIMIT}) reached. Resets at midnight.",
                 "provider": "Blocked", "search_label": "⛔ limit"}
 
+    # ── Gate-check command ("відсів: Company (TICKER), ...") ───────────────
+    from core.gate_check import parse_companies, run_gate_check, USAGE
+    _gate_companies = parse_companies(prompt)
+    if _gate_companies is not None:
+        if not _gate_companies:
+            return {"answer": USAGE, "provider": "Gate-check",
+                    "search_label": "🔍 відсів"}
+        result = run_gate_check(_gate_companies)
+        log_call(result["provider"])
+        return result
+
     # ── HITL: Check for active task first ──────────────────────────────
     from core.db import get_active_task, clear_active_task, save_active_task
     active = get_active_task(session_id)
