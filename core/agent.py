@@ -339,7 +339,12 @@ def build_system_prompt(session_id: str, current_query: str = "", memory_types: 
     
     # Read ONLY task facts into task_memory slot (keep full for now as they are short-lived)
     task_mem = format_memory_by_namespace(["task"])
-    
+
+    # Corrections journal + own notes are standing rules: inject them into
+    # every system prompt, like AGENTS.md. Stored but not injected, they
+    # would only surface if the model happened to call a tool.
+    rules_mem = format_memory_by_namespace(["corrections", "notes"])
+
     # NOTE: "research" is explicitly excluded from the system prompt!
 
     # Lever 2C: cap session summary to ~100 tokens
@@ -359,7 +364,9 @@ def build_system_prompt(session_id: str, current_query: str = "", memory_types: 
                 soul += "\n\n" + f.read_text(encoding="utf-8")
     except OSError:
         pass
-    return (soul + "\n\n" if soul else "") + SYSTEM_PROMPT.format(
+    return (soul + "\n\n" if soul else "") + \
+        (("## Журнал поправок і мої нотатки\n" + rules_mem + "\n\n")
+         if rules_mem else "") + SYSTEM_PROMPT.format(
         actions_list    = build_actions_list(),
         user_memory     = user_mem or "",           # Lever 2B: empty string, not label
         task_memory     = task_mem or "",            # Lever 2B: empty string, not label
