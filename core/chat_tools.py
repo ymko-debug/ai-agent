@@ -80,9 +80,21 @@ def _run_inner(name: str, args: dict) -> str:
                    str(args.get("pe","нема даних")), str(args.get("loss_years","нема даних")),
                    str(args.get("verdict","")), str(args.get("trouble","")),
                    str(args.get("source",""))]
+            from core.sheet_results import read_rows
+            ok_b, before = read_rows()
+            n_before = len(before.splitlines()) if ok_b else None
             ok, msg = append_rows([row])
-            return f"Записано у вкладку «Відсів агента»: {row[1]} — {row[6]}." if ok \
-                   else f"Запис не вдався: {msg}"
+            if not ok:
+                return f"Запис не вдався: {msg}"
+            ok_a, after = read_rows()
+            n_after = len(after.splitlines()) if ok_a else None
+            if n_before is not None and n_after is not None:
+                if n_after > n_before:
+                    return (f"Записано і перевірено перечитуванням: рядків було "
+                            f"{n_before}, стало {n_after}. {row[1]} — {row[6]}.")
+                return (f"Запис НЕ підтвердився: рядків було {n_before}, "
+                        f"лишилося {n_after}. Скажи Руслані чесно.")
+            return f"Записано у вкладку «Відсів агента»: {row[1]} — {row[6]} (перевірити перечитуванням не вдалося)."
         if name == "web_search":
             from core.search import search_web
             out = search_web(str(args.get("query","")), max_results=5)
@@ -163,6 +175,27 @@ def _extra_body(model: str) -> dict:
         return {"reasoning": {"effort": "low"}}
     return {}
 
+
+import re as _re
+_TEXT_CALL_RE = _re.compile(r"<tool_call>\s*([a-z_]+)\s*(.*?)</tool_call>", _re.DOTALL)
+_ARG_RE = _re.compile(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", _re.DOTALL)
+
+def execute_text_tool_calls(content: str):
+    """GLM sometimes prints tool calls as text instead of calling them.
+    Execute any such calls for real and strip the markup, so Ruslana
+    never sees raw calls and a write is never only intended.
+    Returns (clean_text, executed_names)."""
+    executed = []
+    def _sub(m):
+        name, body = m.group(1), m.group(2)
+        args = {k.strip(): v.strip() for k, v in _ARG_RE.findall(body)}
+        if name in {t["function"]["name"] for t in TOOLS}:
+            _run(name, args)
+            executed.append(name)
+        return ""
+    clean = _TEXT_CALL_RE.sub(_sub, content or "").strip()
+    return clean, executed
+
 def call_with_tools(messages, model: str) -> str:
     """OpenRouter chat with tool-calling loop (max 4 tool rounds)."""
     from openai import OpenAI
@@ -176,7 +209,14 @@ def call_with_tools(messages, model: str) -> str:
             extra_body=_extra_body(model))
         msg = resp.choices[0].message
         if not msg.tool_calls:
-            return (msg.content or "").strip()
+            clean, executed = execute_text_tool_calls(msg.content or "")
+            if executed:
+                msgs.append({"role": "assistant", "content": clean or "Виконую."})
+                msgs.append({"role": "user", "content":
+                    f"Система виконала твої текстові виклики: {', '.join(executed)}. "
+                    "Тепер дай фінальну відповідь простою мовою, тільки за фактом виконаного."})
+                continue
+            return clean
         msgs.append(msg.model_dump(exclude_none=True))
         for tc in msg.tool_calls:
             try: args = json.loads(tc.function.arguments or "{}")
