@@ -856,6 +856,11 @@ def process_user_message(
         return {"answer": f"Daily call limit ({DAILY_CALL_LIMIT}) reached. Resets at midnight.",
                 "provider": "Blocked", "search_label": "⛔ limit"}
 
+    from core.tool_log import handle_tool_log_command
+    _tlog = handle_tool_log_command(prompt)
+    if _tlog is not None:
+        return _tlog
+
     # ── Corrections journal ("поправка: ...", "журнал поправок") ──────────
     from core.corrections import handle_correction_command
     _corr = handle_correction_command(prompt)

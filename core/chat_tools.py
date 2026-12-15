@@ -35,6 +35,13 @@ TOOLS = [
 ]
 
 def _run(name: str, args: dict) -> str:
+    result = _run_inner(name, args)
+    from core.tool_log import log_tool
+    log_tool(name, args, result)
+    return result
+
+
+def _run_inner(name: str, args: dict) -> str:
     try:
         if name == "check_prices":
             from core.prices import check_all
