@@ -39,7 +39,7 @@ TOOLS = [
   "description":"Read your own notes.",
   "parameters":{"type":"object","properties":{}}}},
  {"type":"function","function":{"name":"delete_memory",
-  "description":"Delete memory records by namespace (whole shelf) or one key. Only when Ruslana explicitly asks to clean/delete memory.",
+  "description":"Delete memory records by namespace (whole shelf) or one key. Only when Ruslana explicitly asks to clean/delete memory. Protected shelves corrections/user/notes/skills can never be deleted with this tool.",
   "parameters":{"type":"object","properties":{"namespace":{"type":"string"},"key":{"type":"string"}},"required":["namespace"]}}},
  {"type":"function","function":{"name":"read_screening_sheet",
   "description":"Read all rows of the 'Відсів агента' tab in Ruslana's Google Sheet. Use to verify what is actually recorded before reporting.",
@@ -115,7 +115,17 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "delete_memory":
             from core.memory import delete_core_memory
             from core.db import get_core_memory
-            ns = str(args["namespace"])
+            ns = str(args["namespace"]).strip()
+            # Guardrail (15 Dec 2026): the corrections journal, facts about
+            # Ruslana, the agent's notes and its self-written skills are
+            # never deletable by the model, even if it misreads a cleanup
+            # request. Those are removed only by Ruslana herself (Supabase
+            # panel) or by Olive at her word.
+            if ns in {"corrections", "user", "notes", "skills"}:
+                return (f"Полиця {ns} захищена: її не можна видаляти цим "
+                        "інструментом. Нічого не видалено.")
+            if not ns:
+                return "Не вказано полицю. Нічого не видалено."
             rows = get_core_memory(ns)
             if args.get("key"):
                 rows = [r for r in rows if r["key"] == args["key"]]
