@@ -1,9 +1,9 @@
 from unittest.mock import patch
-from core.chat_tools import _run, TOOLS
+from core.chat_tools import _run, _extra_body, TOOLS
 
 def test_tools_defined():
     assert {t["function"]["name"] for t in TOOLS} == {
-        "check_prices", "record_screening_result", "add_correction"}
+        "check_prices", "record_screening_result", "add_correction", "web_search"}
 
 def test_record_result():
     with patch("core.sheet_results.append_rows", return_value=(True, "ok")) as ap:
@@ -13,3 +13,7 @@ def test_record_result():
 
 def test_unknown_tool():
     assert "Невідомий" in _run("nope", {})
+
+def test_glm_chat_uses_low_reasoning_effort():
+    assert _extra_body("z-ai/glm-5.3-flash") == {"reasoning": {"effort": "low"}}
+    assert _extra_body("google/gemini-3-flash-preview") == {}

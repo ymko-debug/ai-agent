@@ -23,6 +23,9 @@ TOOLS = [
     "trouble":{"type":"string","description":"біда зовні чи всередині, коротко"},
     "source":{"type":"string"}},
    "required":["company","verdict"]}}},
+ {"type":"function","function":{"name":"web_search",
+  "description":"Search the web for current facts: company price, P/E, profit/loss years, news. Use before recording a screening result if you do not have verified numbers. Cite sources from results; never invent figures.",
+  "parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -49,6 +52,10 @@ def _run(name: str, args: dict) -> str:
             ok, msg = append_rows([row])
             return f"Записано у вкладку «Відсів агента»: {row[1]} — {row[6]}." if ok \
                    else f"Запис не вдався: {msg}"
+        if name == "web_search":
+            from core.search import search_web
+            out = search_web(str(args.get("query","")), max_results=5)
+            return out or "Пошук нічого не дав."
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))
