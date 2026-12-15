@@ -32,6 +32,12 @@ TOOLS = [
  {"type":"function","function":{"name":"list_memory",
   "description":"Show what is stored in your memory, grouped by shelf (user/agent/task/research/corrections). Use when Ruslana asks what you remember or to show memory.",
   "parameters":{"type":"object","properties":{}}}},
+ {"type":"function","function":{"name":"write_note",
+  "description":"Write or update your own note (your notes file). Use for lessons, conclusions, plans. Key is a short topic slug, value the note text. You manage these yourself without asking.",
+  "parameters":{"type":"object","properties":{"key":{"type":"string"},"value":{"type":"string"}},"required":["key","value"]}}},
+ {"type":"function","function":{"name":"read_notes",
+  "description":"Read your own notes.",
+  "parameters":{"type":"object","properties":{}}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -83,6 +89,17 @@ def _run_inner(name: str, args: dict) -> str:
                 g[r["namespace"]].append(f"- {r['key']}: {str(r['value'])[:160]}")
             return "\n\n".join(f"[{ns}] {len(v)}\n" + "\n".join(v[:30])
                                  for ns, v in sorted(g.items()))
+        if name == "write_note":
+            from core.db import upsert_memory_with_embedding
+            upsert_memory_with_embedding("notes", str(args["key"])[:80],
+                str(args["value"])[:2000], "agent_note", 1.0)
+            return f"Нотатку «{args['key']}» записано."
+        if name == "read_notes":
+            from core.db import get_core_memory
+            rows = get_core_memory("notes")
+            if not rows:
+                return "Нотаток ще нема."
+            return "\n\n".join(f"## {r['key']}\n{r['value']}" for r in rows)
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))
