@@ -66,3 +66,4 @@ httpx
 psycopg2-binary
 tavily-python
 pymupdf
+google-auth

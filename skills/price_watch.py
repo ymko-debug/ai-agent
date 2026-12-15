@@ -75,7 +75,10 @@ def run(input_data: dict) -> dict:
     if action == "check":
         entries = prices.check_all()
         return {"status": "checked",
+                "thresholds": prices.thresholds_status(),
                 "entries": [_describe(e) for e in entries]}
 
     entries = prices.load_watchlist()
-    return {"status": "listed", "entries": [_describe(e) for e in entries]}
+    return {"status": "listed",
+            "thresholds": prices.thresholds_status(),
+            "entries": [_describe(e) for e in entries]}

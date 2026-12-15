@@ -327,6 +327,7 @@ async def prices_page(request: Request):
                for e in price_watch.load_watchlist()]
     return templates.TemplateResponse(request, "prices.html", {
         "entries": entries, "markets": price_watch.MARKETS,
+        "thresholds": price_watch.thresholds_status(),
     })
 
 @app.post("/prices/check")

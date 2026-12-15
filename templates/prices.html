@@ -16,6 +16,7 @@
     </form>
   </header>
   <p class="prices-sub">Компанії, за якими ти стежиш, і твої ціни купівлі.</p>
+  {% if thresholds %}<p class="prices-hint">{{ thresholds.message }}</p>{% endif %}
 
   <div class="prices-list">
     {% for e in entries %}
