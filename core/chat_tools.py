@@ -38,6 +38,9 @@ TOOLS = [
  {"type":"function","function":{"name":"read_notes",
   "description":"Read your own notes.",
   "parameters":{"type":"object","properties":{}}}},
+ {"type":"function","function":{"name":"delete_memory",
+  "description":"Delete memory records by namespace (whole shelf) or one key. Only when Ruslana explicitly asks to clean/delete memory.",
+  "parameters":{"type":"object","properties":{"namespace":{"type":"string"},"key":{"type":"string"}},"required":["namespace"]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -100,6 +103,15 @@ def _run_inner(name: str, args: dict) -> str:
             if not rows:
                 return "Нотаток ще нема."
             return "\n\n".join(f"## {r['key']}\n{r['value']}" for r in rows)
+        if name == "delete_memory":
+            from core.memory import delete_core_memory
+            from core.db import get_core_memory
+            ns = str(args["namespace"])
+            rows = get_core_memory(ns)
+            if args.get("key"):
+                rows = [r for r in rows if r["key"] == args["key"]]
+            n = sum(1 for r in rows if delete_core_memory(ns, r["key"]))
+            return f"Видалено записів: {n} з полиці {ns}."
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))
