@@ -58,6 +58,14 @@ def _run(name: str, args: dict) -> str:
         logger.exception("chat tool %s failed", name)
         return f"Інструмент {name} не спрацював: {e}"
 
+def _extra_body(model: str) -> dict:
+    # GLM-5.3-Flash always reasons and defaults to maximum effort, which
+    # makes ordinary chat slow. Low effort is the speed setting Ruslana
+    # asked for; other models keep their own defaults.
+    if "glm-5.3" in model.lower():
+        return {"reasoning": {"effort": "low"}}
+    return {}
+
 def call_with_tools(messages, model: str) -> str:
     """OpenRouter chat with tool-calling loop (max 4 tool rounds)."""
     from openai import OpenAI
@@ -66,7 +74,9 @@ def call_with_tools(messages, model: str) -> str:
                     api_key=OPENROUTER_API_KEY, timeout=90)
     msgs = list(messages)
     for _ in range(4):
-        resp = client.chat.completions.create(model=model, messages=msgs, tools=TOOLS)
+        resp = client.chat.completions.create(
+            model=model, messages=msgs, tools=TOOLS,
+            extra_body=_extra_body(model))
         msg = resp.choices[0].message
         if not msg.tool_calls:
             return (msg.content or "").strip()
@@ -76,5 +86,6 @@ def call_with_tools(messages, model: str) -> str:
             except json.JSONDecodeError: args = {}
             msgs.append({"role":"tool","tool_call_id":tc.id,
                          "content":_run(tc.function.name, args)})
-    resp = client.chat.completions.create(model=model, messages=msgs)
+    resp = client.chat.completions.create(
+        model=model, messages=msgs, extra_body=_extra_body(model))
     return (resp.choices[0].message.content or "").strip()

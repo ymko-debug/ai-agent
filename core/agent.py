@@ -347,7 +347,13 @@ def build_system_prompt(session_id: str, current_query: str = "", memory_types: 
     if summary and len(summary) > 400:
         summary = summary[:400] + "\u2026"
     
-    return SYSTEM_PROMPT.format(
+    soul = ""
+    try:
+        from pathlib import Path as _P
+        soul = (_P(__file__).resolve().parent.parent / "SOUL.md").read_text(encoding="utf-8")
+    except OSError:
+        pass
+    return (soul + "\n\n" if soul else "") + SYSTEM_PROMPT.format(
         actions_list    = build_actions_list(),
         user_memory     = user_mem or "",           # Lever 2B: empty string, not label
         task_memory     = task_mem or "",            # Lever 2B: empty string, not label
