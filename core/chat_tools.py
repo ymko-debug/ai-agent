@@ -44,6 +44,12 @@ TOOLS = [
  {"type":"function","function":{"name":"read_screening_sheet",
   "description":"Read all rows of the 'Відсів агента' tab in Ruslana's Google Sheet. Use to verify what is actually recorded before reporting.",
   "parameters":{"type":"object","properties":{}}}},
+ {"type":"function","function":{"name":"write_skill",
+  "description":"Write or update your own skill: a step-by-step procedure you follow for a recurring task. Key is a short name, value the procedure text. You develop these yourself.",
+  "parameters":{"type":"object","properties":{"key":{"type":"string"},"value":{"type":"string"}},"required":["key","value"]}}},
+ {"type":"function","function":{"name":"read_skill",
+  "description":"Read one of your skills by name before doing that task.",
+  "parameters":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -119,6 +125,17 @@ def _run_inner(name: str, args: dict) -> str:
             from core.sheet_results import read_rows
             ok, text = read_rows()
             return text if ok else f"Не вдалося прочитати таблицю: {text}"
+        if name == "write_skill":
+            from core.db import upsert_memory_with_embedding
+            upsert_memory_with_embedding("skills", str(args["key"])[:80],
+                str(args["value"])[:4000], "agent_skill", 1.0)
+            return f"Скіл «{args['key']}» записано."
+        if name == "read_skill":
+            from core.db import get_core_memory
+            for r in get_core_memory("skills"):
+                if r["key"] == args["key"]:
+                    return r["value"]
+            return "Такого скіла ще нема."
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))

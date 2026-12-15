@@ -344,6 +344,13 @@ def build_system_prompt(session_id: str, current_query: str = "", memory_types: 
     # every system prompt, like AGENTS.md. Stored but not injected, they
     # would only surface if the model happened to call a tool.
     rules_mem = format_memory_by_namespace(["corrections", "notes"])
+    try:
+        from core.db import get_core_memory as _gcm
+        _skills = _gcm("skills")
+        if _skills:
+            rules_mem += "\n\nМої скіли (читай потрібний через read_skill перед задачею): " + ", ".join(r["key"] for r in _skills)
+    except Exception:
+        pass
 
     # NOTE: "research" is explicitly excluded from the system prompt!
 
