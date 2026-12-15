@@ -19,7 +19,7 @@ TEST_MODE = os.getenv("TEST_MODE", "false").lower() == "true"
 # ── Model Configs ─────────────────────────────────────────────────────────────
 CLAUDE_MODEL = "claude-sonnet-4-6"
 
-OPENROUTER_MODEL_AGENTIC    = "google/gemini-3-flash-preview"
+OPENROUTER_MODEL_AGENTIC    = os.getenv("CHAT_MODEL", "z-ai/glm-5.3-flash")
 OPENROUTER_MODEL_EXTRACTION = "minimax/minimax-m2.5"
 OPENROUTER_MODEL_PLANNER    = "google/gemini-2.5-flash-lite"
 OPENROUTER_MODEL_CHECKER    = "nvidia/nemotron-3.5-lightning:free"

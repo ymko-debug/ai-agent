@@ -142,6 +142,7 @@ def parse_update(update: dict) -> Optional[dict]:
         "caption": msg.get("caption") or "",
         "document": document or None,
         "has_photo": bool(msg.get("photo")),
+        "voice": msg.get("voice") or msg.get("audio") or None,
     }
 
 
@@ -227,6 +228,38 @@ def process_document_and_reply(
     send_message(chat_id, answer)
 
 
+def transcribe_voice(file_id: str) -> str:
+    """Download a Telegram voice message and transcribe via OpenRouter Whisper."""
+    import base64
+    from core.config import OPENROUTER_API_KEY
+    path = download_telegram_file(file_id, "voice.ogg")
+    audio_b64 = base64.b64encode(path.read_bytes()).decode()
+    with httpx.Client(timeout=60) as client:
+        resp = client.post(
+            "https://openrouter.ai/api/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"},
+            json={"model": "openai/whisper-large-v3-turbo",
+                  "input_audio": {"data": audio_b64, "format": "ogg"},
+                  "language": "uk"},
+        )
+        resp.raise_for_status()
+        return (resp.json().get("text") or "").strip()
+
+
+def process_voice_and_reply(chat_id: int, user_id: int, file_id: str) -> None:
+    try:
+        text = transcribe_voice(file_id)
+    except Exception:
+        logger.exception("Voice transcription failed for %s", user_id)
+        send_message(chat_id, "Не вдалося розпізнати голосове. Спробуй ще раз або напиши текстом.")
+        return
+    if not text:
+        send_message(chat_id, "Голосове порожнє, нічого не розчув.")
+        return
+    send_message(chat_id, f"🎙 Почув: «{text}»")
+    process_text_and_reply(chat_id, user_id, text)
+
+
 def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:
     parsed = parse_update(update)
     if not parsed or parsed["chat_id"] is None or parsed["user_id"] is None:
@@ -257,6 +290,11 @@ def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:
             parsed["caption"],
             doc.get("mime_type", ""),
         )
+    elif parsed.get("voice"):
+        background_tasks.add_task(
+            process_voice_and_reply, chat_id, user_id,
+            parsed["voice"].get("file_id", ""),
+        )
     elif parsed["text"].strip():
         background_tasks.add_task(
             process_text_and_reply, chat_id, user_id, parsed["text"]
@@ -272,7 +310,7 @@ def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:
         background_tasks.add_task(
             send_message,
             chat_id,
-            "Напиши текстом або надішли PDF-документ файлом.",
+            "Напиши текстом, надішли голосове або PDF-документ файлом.",
         )
 
 

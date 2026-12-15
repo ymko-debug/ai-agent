@@ -121,3 +121,10 @@ def test_webhook_unconfigured_is_503(monkeypatch):
         raise AssertionError("expected HTTPException")
     except telegram_bot.HTTPException as e:
         assert e.status_code == 503
+
+def test_parse_voice_update():
+    from telegram_bot import parse_update
+    u = {"message": {"from": {"id": 1}, "chat": {"id": 2},
+                     "voice": {"file_id": "abc", "duration": 5}}}
+    p = parse_update(u)
+    assert p["voice"]["file_id"] == "abc"
