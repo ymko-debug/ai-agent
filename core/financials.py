@@ -63,6 +63,7 @@ def _japan(code4: str) -> dict:
             "shares": (snapshot.get("shares_outstanding_excluding_treasury")
                        or pick("float_shares", "shares_issued")),
             "period": pick("fiscal_year", "period_end", "fiscal_period_end"),
+            "net_income": pick("net_income"), "eps": pick("eps"),
             "balance_currency": "JPY", "form": None,
             "source": "EDINET DB (офіційні звіти EDINET)"}
 
@@ -99,7 +100,10 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
     sh, _ = latest("dei", "EntityCommonStockSharesOutstanding")
     if not sh:
         sh, _ = latest("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic")
+    ni = latest("us-gaap", "NetIncomeLoss")
+    eps = latest("us-gaap", "EarningsPerShareDiluted")
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
+            "net_income": ni.get("val"), "eps": eps.get("val"),
             "shares": sh.get("val"), "period": ca.get("end"),
             "balance_currency": ca_unit if ca_unit == tl_unit else None,
             "form": ca.get("form"),
@@ -119,6 +123,7 @@ def company_financials(symbol: str) -> str:
     lines = [f"{d.get('name') or sym} ({sym}): ціна {price} {currency}",
              f"Баланс, період {d['period']}, валюта балансу {bal_ccy}: "
              f"оборотні активи {ca}, усі зобов'язання {tl}, акцій {sh}",
+             f"Чистий прибуток {d.get('net_income')}, EPS {d.get('eps')}",
              f"Джерело: {d['source']}; ціна Yahoo Finance"]
     if ca and tl and sh and price:
         ncav = (ca - tl) / sh
