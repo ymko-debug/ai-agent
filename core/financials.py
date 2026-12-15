@@ -71,7 +71,7 @@ def _sec(ticker: str) -> dict:
         latest("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic")
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
             "shares": sh.get("val"), "period": ca.get("end"),
-            "source": "SEC EDGAR XBRL"}
+            "source": "SEC EDGAR XBRL (увага: баланс може бути в іншій валюті, ніж ціна ADS)"}
 
 def company_financials(symbol: str) -> str:
     sym = symbol.strip().upper()
