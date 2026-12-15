@@ -269,7 +269,8 @@ def route_llm(
         # ── General chat: fast OpenRouter model primary, Kimi fallback ──────
         if task_type == "general" and OPENROUTER_API_KEY:
             try:
-                return (call_openrouter_model(scoped, OPENROUTER_MODEL_AGENTIC),
+                from core.chat_tools import call_with_tools
+                return (call_with_tools(scoped, OPENROUTER_MODEL_AGENTIC),
                         f"OpenRouter/{OPENROUTER_MODEL_AGENTIC.split('/')[-1]}")
             except Exception as e:
                 logger.warning(f"OpenRouter chat failed, falling back to Kimi: {e}")

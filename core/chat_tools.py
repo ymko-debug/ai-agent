@@ -1,0 +1,80 @@
+"""Tools in the chat model's hands: prices, sheet record, corrections.
+
+The model decides when to call them from natural language. Code validates
+arguments; numbers for the sheet come from the model only as text fields,
+and the write goes to the «Відсів агента» tab only (sheet_results).
+"""
+from __future__ import annotations
+import json, logging
+from datetime import date
+logger = logging.getLogger(__name__)
+
+TOOLS = [
+ {"type":"function","function":{"name":"check_prices",
+  "description":"Check current prices of all watchlist companies against Ruslana's buy-price marks (from her sheet + seeded marks). Use when she asks about prices or who is below the buy mark.",
+  "parameters":{"type":"object","properties":{}}}},
+ {"type":"function","function":{"name":"record_screening_result",
+  "description":"Append one row to the «Відсів агента» tab in Ruslana's Google Sheet. Use when she asks to record/save a screening result or summary about a company. Only fill fields you actually know; use 'нема даних' otherwise. Never invent numbers.",
+  "parameters":{"type":"object","properties":{
+    "company":{"type":"string"},"ticker":{"type":"string"},
+    "price":{"type":"string"},"pe":{"type":"string"},
+    "loss_years":{"type":"string"},
+    "verdict":{"type":"string","description":"проходить / спостерігати / відмова"},
+    "trouble":{"type":"string","description":"біда зовні чи всередині, коротко"},
+    "source":{"type":"string"}},
+   "required":["company","verdict"]}}},
+ {"type":"function","function":{"name":"add_correction",
+  "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
+  "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
+]
+
+def _run(name: str, args: dict) -> str:
+    try:
+        if name == "check_prices":
+            from core.prices import check_all
+            rows = check_all()
+            below = [r for r in rows if r.get("below_buy")]
+            lines = [f"{r['name']} ({r['symbol']}): {r['last_price']} {r.get('currency','')}, "
+                     f"межа {r['buy_price']}, нижче на {abs(r['distance_percent']):.1f}%"
+                     for r in below]
+            return ("Нижче межі купівлі:\n" + "\n".join(lines)) if lines else \
+                   "Жодна компанія зараз не нижче межі купівлі."
+        if name == "record_screening_result":
+            from core.sheet_results import append_rows
+            row = [date.today().isoformat(), str(args.get("company","")),
+                   str(args.get("ticker","")), str(args.get("price","нема даних")),
+                   str(args.get("pe","нема даних")), str(args.get("loss_years","нема даних")),
+                   str(args.get("verdict","")), str(args.get("trouble","")),
+                   str(args.get("source",""))]
+            ok, msg = append_rows([row])
+            return f"Записано у вкладку «Відсів агента»: {row[1]} — {row[6]}." if ok \
+                   else f"Запис не вдався: {msg}"
+        if name == "add_correction":
+            from core.corrections import handle_correction_command
+            r = handle_correction_command("поправка: " + str(args.get("rule","")))
+            return r["answer"] if r else "Не вдалося записати поправку."
+        return f"Невідомий інструмент: {name}"
+    except Exception as e:
+        logger.exception("chat tool %s failed", name)
+        return f"Інструмент {name} не спрацював: {e}"
+
+def call_with_tools(messages, model: str) -> str:
+    """OpenRouter chat with tool-calling loop (max 4 tool rounds)."""
+    from openai import OpenAI
+    from core.config import OPENROUTER_API_KEY
+    client = OpenAI(base_url="https://openrouter.ai/api/v1",
+                    api_key=OPENROUTER_API_KEY, timeout=90)
+    msgs = list(messages)
+    for _ in range(4):
+        resp = client.chat.completions.create(model=model, messages=msgs, tools=TOOLS)
+        msg = resp.choices[0].message
+        if not msg.tool_calls:
+            return (msg.content or "").strip()
+        msgs.append(msg.model_dump(exclude_none=True))
+        for tc in msg.tool_calls:
+            try: args = json.loads(tc.function.arguments or "{}")
+            except json.JSONDecodeError: args = {}
+            msgs.append({"role":"tool","tool_call_id":tc.id,
+                         "content":_run(tc.function.name, args)})
+    resp = client.chat.completions.create(model=model, messages=msgs)
+    return (resp.choices[0].message.content or "").strip()
