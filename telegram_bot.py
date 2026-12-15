@@ -260,6 +260,20 @@ def process_voice_and_reply(chat_id: int, user_id: int, file_id: str) -> None:
     process_text_and_reply(chat_id, user_id, text)
 
 
+COMMANDS = {
+    "/prices": "Перевір ціни, хто нижче межі купівлі?",
+    "/journal": "журнал поправок",
+    "/help": None,
+}
+HELP_TEXT = ("Що я вмію:\n"
+             "• Говори або пиши своїми словами — я розумію.\n"
+             "• /prices — хто впав нижче межі купівлі\n"
+             "• відсів: Назва (ТІКЕР) — первинний аналіз, результат у вкладку\n"
+             "• поправка: <правило> — записати правило\n"
+             "• /journal — журнал поправок\n"
+             "• Надішли PDF файлом — прочитаю і підсумую")
+
+
 def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:
     parsed = parse_update(update)
     if not parsed or parsed["chat_id"] is None or parsed["user_id"] is None:
@@ -290,6 +304,13 @@ def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:
             parsed["caption"],
             doc.get("mime_type", ""),
         )
+    elif parsed["text"].strip().split()[0].lower() in COMMANDS if parsed["text"].strip() else False:
+        cmd = parsed["text"].strip().split()[0].lower()
+        if cmd == "/help":
+            background_tasks.add_task(send_message, chat_id, HELP_TEXT)
+        else:
+            background_tasks.add_task(
+                process_text_and_reply, chat_id, user_id, COMMANDS[cmd])
     elif parsed.get("voice"):
         background_tasks.add_task(
             process_voice_and_reply, chat_id, user_id,
