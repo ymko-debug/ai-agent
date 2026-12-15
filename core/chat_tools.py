@@ -41,6 +41,9 @@ TOOLS = [
  {"type":"function","function":{"name":"delete_memory",
   "description":"Delete memory records by namespace (whole shelf) or one key. Only when Ruslana explicitly asks to clean/delete memory.",
   "parameters":{"type":"object","properties":{"namespace":{"type":"string"},"key":{"type":"string"}},"required":["namespace"]}}},
+ {"type":"function","function":{"name":"read_screening_sheet",
+  "description":"Read all rows of the 'Відсів агента' tab in Ruslana's Google Sheet. Use to verify what is actually recorded before reporting.",
+  "parameters":{"type":"object","properties":{}}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -112,6 +115,10 @@ def _run_inner(name: str, args: dict) -> str:
                 rows = [r for r in rows if r["key"] == args["key"]]
             n = sum(1 for r in rows if delete_core_memory(ns, r["key"]))
             return f"Видалено записів: {n} з полиці {ns}."
+        if name == "read_screening_sheet":
+            from core.sheet_results import read_rows
+            ok, text = read_rows()
+            return text if ok else f"Не вдалося прочитати таблицю: {text}"
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))

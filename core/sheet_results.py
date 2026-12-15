@@ -67,3 +67,33 @@ def append_rows(rows: list[list[str]]) -> tuple[bool, str]:
         logger.warning("gate-check sheet append failed: %s", exc)
         return False, str(exc)[:200]
     return True, f"записано {len(rows)} рядків у вкладку «{RESULTS_TAB}»"
+
+def read_rows() -> tuple[bool, str]:
+    """Read all rows of RESULTS_TAB. Returns (ok, text table or error)."""
+    from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
+    info = _credentials_info()
+    if info is None:
+        return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
+    sheet_id = os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID)
+    try:
+        from google.auth.transport.requests import Request
+        from google.oauth2 import service_account
+        creds = service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
+        creds.refresh(Request())
+        from urllib.parse import quote
+        rng = quote(f"{RESULTS_TAB}!A1:I200", safe="")
+        url = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}/values/{rng}"
+        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+        with httpx.Client(timeout=20, proxy=proxy) as c:
+            r = c.get(url, headers={"Authorization": f"Bearer {creds.token}"})
+        if r.status_code != 200:
+            return False, f"Sheets API {r.status_code}"
+        values = r.json().get("values", [])
+        if not values:
+            return True, "Вкладка порожня."
+        lines = [" | ".join(str(x) for x in row) for row in values]
+        return True, "\n".join(lines)
+    except Exception as e:
+        logger.warning("sheet read failed: %s", e)
+        return False, str(e)[:200]
