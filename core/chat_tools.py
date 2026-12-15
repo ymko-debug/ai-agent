@@ -26,6 +26,9 @@ TOOLS = [
  {"type":"function","function":{"name":"web_search",
   "description":"Search the web for current facts: company price, P/E, profit/loss years, news. Use before recording a screening result if you do not have verified numbers. Cite sources from results; never invent figures.",
   "parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
+ {"type":"function","function":{"name":"company_financials",
+  "description":"Balance sheet for NCAV: current assets, total liabilities, shares, price, NCAV per share. Japan tickers like 2193.T via EDINET DB, US tickers via SEC EDGAR. Use this instead of web search for financial numbers.",
+  "parameters":{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -56,6 +59,9 @@ def _run(name: str, args: dict) -> str:
             from core.search import search_web
             out = search_web(str(args.get("query","")), max_results=5)
             return out or "Пошук нічого не дав."
+        if name == "company_financials":
+            from core.financials import company_financials
+            return company_financials(str(args.get("symbol", "")))
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))

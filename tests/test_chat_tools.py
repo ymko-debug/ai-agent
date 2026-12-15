@@ -3,7 +3,7 @@ from core.chat_tools import _run, _extra_body, TOOLS
 
 def test_tools_defined():
     assert {t["function"]["name"] for t in TOOLS} == {
-        "check_prices", "record_screening_result", "add_correction", "web_search"}
+        "check_prices", "record_screening_result", "add_correction", "web_search", "company_financials"}
 
 def test_record_result():
     with patch("core.sheet_results.append_rows", return_value=(True, "ok")) as ap:
