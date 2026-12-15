@@ -60,9 +60,10 @@ def _japan(code4: str) -> dict:
             "total_liabilities": pick("total_liabilities", "liabilities"),
             "shares": pick("shares_outstanding_excluding_treasury", "shares_outstanding", "issued_shares"),
             "period": pick("fiscal_year", "period_end", "fiscal_period_end"),
+            "balance_currency": "JPY", "form": None,
             "source": "EDINET DB (офіційні звіти EDINET)"}
 
-def _sec(ticker: str) -> dict:
+def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
     h = {"User-Agent": "personal-research-agent contact@example.com"}
     r = requests.get("https://www.sec.gov/files/company_tickers.json",
                      headers=h, timeout=20)
@@ -74,37 +75,70 @@ def _sec(ticker: str) -> dict:
                      headers=h, timeout=30)
     facts = r.json().get("facts", {})
     def latest(taxonomy, tag):
+        """Return (value dict, unit). Prefer the price currency unit when
+        SEC gives the balance in two currencies (e.g. MOMO: CNY and USD);
+        flattening units blindly picks whichever comes first."""
         units = facts.get(taxonomy, {}).get(tag, {}).get("units", {})
-        vals = [v for vs in units.values() for v in vs]
-        annual = [v for v in vals if v.get("form") in ("10-K", "20-F")]
-        pool = annual or vals
-        return max(pool, key=lambda v: v.get("end", "")) if pool else {}
-    ca = latest("us-gaap", "AssetsCurrent")
-    tl = latest("us-gaap", "Liabilities")
-    sh = latest("dei", "EntityCommonStockSharesOutstanding") or \
-        latest("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic")
+        if prefer_currency and prefer_currency in units:
+            units = {prefer_currency: units[prefer_currency]}
+        best, best_unit = {}, None
+        for unit, vals in units.items():
+            annual = [v for v in vals if v.get("form") in ("10-K", "20-F")]
+            pool = annual or vals
+            if not pool:
+                continue
+            v = max(pool, key=lambda x: x.get("end", ""))
+            if v.get("end", "") > best.get("end", ""):
+                best, best_unit = v, unit
+        return best, best_unit
+    ca, ca_unit = latest("us-gaap", "AssetsCurrent")
+    tl, tl_unit = latest("us-gaap", "Liabilities")
+    sh, _ = latest("dei", "EntityCommonStockSharesOutstanding")
+    if not sh:
+        sh, _ = latest("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic")
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
             "shares": sh.get("val"), "period": ca.get("end"),
-            "source": "SEC EDGAR XBRL (увага: баланс може бути в іншій валюті, ніж ціна ADS)"}
+            "balance_currency": ca_unit if ca_unit == tl_unit else None,
+            "form": ca.get("form"),
+            "source": "SEC EDGAR XBRL"}
 
 def company_financials(symbol: str) -> str:
     sym = symbol.strip().upper()
     price, currency = _price(sym)
     try:
-        d = _japan(sym[:-2]) if sym.endswith(".T") else _sec(sym)
+        d = _japan(sym[:-2]) if sym.endswith(".T") else _sec(sym, currency)
     except Exception as e:
         return f"Не вдалося отримати баланс {sym}: {e}"
     if d.get("error"):
         return d["error"]
     ca, tl, sh = d["current_assets"], d["total_liabilities"], d["shares"]
+    bal_ccy = d.get("balance_currency")
     lines = [f"{d.get('name') or sym} ({sym}): ціна {price} {currency}",
-             f"Баланс, період {d['period']}: оборотні активи {ca}, "
-             f"усі зобов'язання {tl}, акцій {sh}",
+             f"Баланс, період {d['period']}, валюта балансу {bal_ccy}: "
+             f"оборотні активи {ca}, усі зобов'язання {tl}, акцій {sh}",
              f"Джерело: {d['source']}; ціна Yahoo Finance"]
     if ca and tl and sh and price:
         ncav = (ca - tl) / sh
-        lines.append(f"NCAV на акцію = {ncav:.2f} {currency}; ціна/NCAV = "
-                     f"{price / ncav:.2f}" if ncav > 0 else "NCAV від'ємний.")
+        if ncav <= 0:
+            lines.append("NCAV від'ємний.")
+        elif bal_ccy != currency:
+            # Never divide a price in one currency by NCAV in another:
+            # that produced MOMO price/NCAV = 0.19 (USD price / CNY NCAV).
+            lines.append(
+                f"NCAV на акцію = {ncav:.2f} {bal_ccy}. Ціна/NCAV НЕ рахую: "
+                f"баланс у {bal_ccy}, ціна в {currency}. У таблицю відношення "
+                f"не записуй, пиши «нема даних» до перерахунку валюти.")
+        elif d.get("form") == "20-F":
+            # Foreign issuer: balance shares are ordinary shares, the US
+            # price is per ADS. Without the ADS ratio the ratio is false.
+            lines.append(
+                f"NCAV на звичайну акцію = {ncav:.2f} {bal_ccy}. Ціна/NCAV НЕ "
+                f"рахую: ціна в США за ADS, а акції в балансі звичайні, "
+                f"потрібен коефіцієнт ADS. У таблицю відношення не записуй, "
+                f"пиши «нема даних» до коефіцієнта ADS.")
+        else:
+            lines.append(f"NCAV на акцію = {ncav:.2f} {currency}; "
+                         f"ціна/NCAV = {price / ncav:.2f}")
     else:
         lines.append("Чогось бракує для NCAV — цифри вище, рахуй чесно.")
     return "\n".join(lines)
