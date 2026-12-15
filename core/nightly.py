@@ -57,9 +57,30 @@ def _corrections_section() -> str:
     except Exception:
         return ""
 
+def _improvement_section() -> str:
+    """Agent proposes its own improvements; Ruslana approves, Olive builds."""
+    try:
+        from core.db import get_core_memory
+        rows = get_core_memory()
+        facts = "\n".join(f"- [{r['namespace']}] {r['value']}" for r in rows[:150])
+        from core.llm import route_llm
+        answer, _ = route_llm([
+            {"role": "system", "content":
+             "Ти агент Руслани. Подивися на свою пам'ять і поправки. "
+             "Запропонуй щонайбільше 3 конкретні вдосконалення себе: "
+             "якого інструмента чи даних тобі бракує, що працює погано. "
+             "Коротко, українською, списком. Якщо все добре, скажи одним рядком."},
+            {"role": "user", "content": facts or "Пам'ять порожня."},
+        ], task_type="synthesis")
+        return "🔧 Що мені треба вдосконалити:\n" + answer.strip()
+    except Exception:
+        logger.exception("nightly improvement section failed")
+        return ""
+
+
 def run_nightly() -> dict:
     sections = [s for s in (_price_section(), _memory_section(),
-                            _corrections_section()) if s]
+                            _corrections_section(), _improvement_section()) if s]
     text = "\n\n".join(sections) if sections else "🌙 Нічна перевірка: усе спокійно."
     sent = False
     chat_id = os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").split(",")[0].strip()
