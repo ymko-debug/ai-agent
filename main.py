@@ -327,7 +327,6 @@ async def prices_page(request: Request):
                for e in price_watch.load_watchlist()]
     return templates.TemplateResponse(request, "prices.html", {
         "entries": entries, "markets": price_watch.MARKETS,
-        "thresholds": price_watch.thresholds_status(),
     })
 
 @app.post("/prices/check")
@@ -359,6 +358,18 @@ async def prices_delete(request: Request, symbol: str = Form(...)):
     return RedirectResponse("/prices", status_code=303)
 
 # ── Health ────────────────────────────────────────────────────────────────────
+@app.post("/nightly")
+async def nightly(request: Request):
+    """Nightly background work; called by GitHub Actions cron."""
+    import os as _os
+    secret = _os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
+    if not secret or request.headers.get("x-nightly-secret") != secret:
+        raise HTTPException(status_code=403, detail="forbidden")
+    from fastapi.concurrency import run_in_threadpool
+    from core.nightly import run_nightly
+    return await run_in_threadpool(run_nightly)
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "calls_today": daily_call_count()}

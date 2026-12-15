@@ -1,0 +1,20 @@
+name: Nightly agent work
+# Deep models work at night: price crossings, memory review, summary.
+# 04:17 UTC = 05:17 Vienna (winter) / 06:17 (summer).
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake agent and run nightly work
+        env:
+          SECRET: ${{ secrets.NIGHTLY_SECRET }}
+        run: |
+          curl -fsS -m 90 https://agent-tikq.onrender.com/health || true
+          sleep 10
+          curl -fsS -m 600 -X POST https://agent-tikq.onrender.com/nightly \
+            -H "x-nightly-secret: $SECRET"
