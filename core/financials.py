@@ -100,8 +100,8 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
     sh, _ = latest("dei", "EntityCommonStockSharesOutstanding")
     if not sh:
         sh, _ = latest("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic")
-    ni = latest("us-gaap", "NetIncomeLoss")
-    eps = latest("us-gaap", "EarningsPerShareDiluted")
+    ni, _ = latest("us-gaap", "NetIncomeLoss")
+    eps, _ = latest("us-gaap", "EarningsPerShareDiluted")
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
             "net_income": ni.get("val"), "eps": eps.get("val"),
             "shares": sh.get("val"), "period": ca.get("end"),
