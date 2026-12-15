@@ -352,9 +352,11 @@ def build_system_prompt(session_id: str, current_query: str = "", memory_types: 
         from pathlib import Path as _P
         root = _P(__file__).resolve().parent.parent
         soul = (root / "SOUL.md").read_text(encoding="utf-8")
-        arch = root / "ARCHITECTURE.md"
-        if arch.exists():
-            soul += "\n\n" + arch.read_text(encoding="utf-8")
+        arch = root / "AGENTS.md"
+        for extra in ("AGENTS.md", "USER.md", "HEARTBEAT.md"):
+            f = root / extra
+            if f.exists():
+                soul += "\n\n" + f.read_text(encoding="utf-8")
     except OSError:
         pass
     return (soul + "\n\n" if soul else "") + SYSTEM_PROMPT.format(
