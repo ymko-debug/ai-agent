@@ -850,6 +850,12 @@ def process_user_message(
         return {"answer": f"Daily call limit ({DAILY_CALL_LIMIT}) reached. Resets at midnight.",
                 "provider": "Blocked", "search_label": "⛔ limit"}
 
+    # ── Corrections journal ("поправка: ...", "журнал поправок") ──────────
+    from core.corrections import handle_correction_command
+    _corr = handle_correction_command(prompt)
+    if _corr is not None:
+        return _corr
+
     # ── Gate-check command ("відсів: Company (TICKER), ...") ───────────────
     from core.gate_check import parse_companies, run_gate_check, USAGE
     _gate_companies = parse_companies(prompt)
