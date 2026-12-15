@@ -29,6 +29,9 @@ TOOLS = [
  {"type":"function","function":{"name":"company_financials",
   "description":"Balance sheet for NCAV: current assets, total liabilities, shares, price, NCAV per share. Japan tickers like 2193.T via EDINET DB, US tickers via SEC EDGAR. Use this instead of web search for financial numbers.",
   "parameters":{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}}},
+ {"type":"function","function":{"name":"list_memory",
+  "description":"Show what is stored in your memory, grouped by shelf (user/agent/task/research/corrections). Use when Ruslana asks what you remember or to show memory.",
+  "parameters":{"type":"object","properties":{}}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -69,6 +72,17 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "company_financials":
             from core.financials import company_financials
             return company_financials(str(args.get("symbol", "")))
+        if name == "list_memory":
+            from core.db import get_core_memory
+            rows = get_core_memory()
+            if not rows:
+                return "Пам'ять порожня."
+            from collections import defaultdict
+            g = defaultdict(list)
+            for r in rows:
+                g[r["namespace"]].append(f"- {r['key']}: {str(r['value'])[:160]}")
+            return "\n\n".join(f"[{ns}] {len(v)}\n" + "\n".join(v[:30])
+                                 for ns, v in sorted(g.items()))
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))
