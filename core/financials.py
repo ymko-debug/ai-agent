@@ -37,6 +37,20 @@ def _japan(code4: str) -> dict:
     if not data:
         return {"error": "EDINET DB не віддав фінансових даних."}
     row = data[-1]
+    if row.get("shares_outstanding") is None:
+        try:
+            r2 = requests.get(
+                f"https://edinetdb.jp/v1/companies/{match['edinet_code']}",
+                headers=h, timeout=20)
+            detail = r2.json().get("data", {})
+            latest = detail.get("latest_financials") or detail
+            for k in ("shares_outstanding_excluding_treasury",
+                      "shares_outstanding"):
+                if latest.get(k) is not None:
+                    row["shares_outstanding"] = latest[k]
+                    break
+        except Exception:
+            pass
     def pick(*names):
         for n in names:
             if row.get(n) is not None:
@@ -44,7 +58,7 @@ def _japan(code4: str) -> dict:
     return {"name": match.get("name_en"),
             "current_assets": pick("current_assets", "total_current_assets"),
             "total_liabilities": pick("total_liabilities", "liabilities"),
-            "shares": pick("shares_outstanding", "issued_shares", "num_shares"),
+            "shares": pick("shares_outstanding_excluding_treasury", "shares_outstanding", "issued_shares"),
             "period": pick("fiscal_year", "period_end", "fiscal_period_end"),
             "source": "EDINET DB (офіційні звіти EDINET)"}
 
