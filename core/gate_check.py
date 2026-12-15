@@ -43,7 +43,8 @@ SCREENING_RULES = """Ти робиш первинний аналіз компа�
 - Якщо даних нема в пошуку — пиши «нема даних», не здогадуйся.
 - Не давай рекомендацій купувати чи продавати.
 - Пиши українською, простими словами, коротко.
-- У кінці — рейтинг від найкращої до найгіршої, одним реченням чому."""
+- У кінці — рейтинг від найкращої до найгіршої, одним реченням чому.
+- Після рейтингу додай блок ```json з масивом об'єктів, по одному на компанію, ключі: company, ticker, price, pe, loss_years, verdict, trouble, source. Значення короткі, verdict одне з: проходить/спостерігати/відмова, trouble: зовні/всередині/змішана. Де нема даних — "нема даних"."""
 
 
 def parse_companies(prompt: str) -> list[str] | None:
@@ -120,6 +121,17 @@ def run_gate_check(companies: list[str]) -> dict:
     if not search_available:
         answer = ("⚠️ Вебпошук недоступний, тому цифри нижче не перевірені "
                   "джерелами.\n\n" + answer)
+    # Shared results tab: append one row per company; report honestly.
+    try:
+        from core.sheet_results import append_rows, parse_result_rows, strip_json_block
+        rows = parse_result_rows(answer)
+        answer = strip_json_block(answer)
+        ok, msg = append_rows(rows)
+        answer += ("\n\n📋 " + msg + "." if ok else
+                   "\n\n⚠️ У таблицю результат не записався: " + msg + ".")
+    except Exception as e:
+        logger.warning("gate-check sheet write failed: %s", e)
+        answer += "\n\n⚠️ У таблицю результат не записався (помилка запису)."
     return {
         "answer": answer,
         "provider": provider,

@@ -1,0 +1,69 @@
+"""Append gate-check results to tab "Відсів агента" in Ruslana's sheet.
+
+The agent writes ONLY to this tab (hard-coded range); DCF/NCAV tabs are
+read-only in code (core.sheet_thresholds). Same service account env
+GOOGLE_SERVICE_ACCOUNT_JSON, now shared as Editor. Failure is reported
+honestly to the user; the chat report is delivered regardless.
+"""
+from __future__ import annotations
+import json, logging, os, re
+from datetime import date
+from typing import Optional
+import httpx
+logger = logging.getLogger(__name__)
+RESULTS_TAB = "Відсів агента"
+HEADER = ["Дата","Компанія","Тікер","Ціна","P/E","Збиткові роки","Вердикт","Біда зовні/всередині","Джерело"]
+_JSON_RE = re.compile(r"```json\s*(\[.*?\])\s*```", re.DOTALL)
+
+def parse_result_rows(answer: str, today: Optional[str] = None) -> list[list[str]]:
+    """Extract structured rows from the model's trailing JSON block."""
+    m = _JSON_RE.search(answer or "")
+    if not m:
+        return []
+    try:
+        items = json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return []
+    rows = []
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict) or not it.get("company"):
+            continue
+        rows.append([today or date.today().isoformat(),
+                     str(it.get("company","")), str(it.get("ticker","")),
+                     str(it.get("price","нема даних")), str(it.get("pe","нема даних")),
+                     str(it.get("loss_years","нема даних")), str(it.get("verdict","")),
+                     str(it.get("trouble","")), str(it.get("source",""))])
+    return rows
+
+def strip_json_block(answer: str) -> str:
+    return _JSON_RE.sub("", answer or "").rstrip()
+
+def append_rows(rows: list[list[str]]) -> tuple[bool, str]:
+    """Append rows to RESULTS_TAB only. Returns (ok, honest message)."""
+    if not rows:
+        return False, "структурованих рядків у відповіді не знайдено"
+    from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
+    info = _credentials_info()
+    if info is None:
+        return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
+    sheet_id = os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID)
+    try:
+        from google.auth.transport.requests import Request
+        from google.oauth2 import service_account
+        creds = service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        creds.refresh(Request())
+        from urllib.parse import quote
+        rng = quote(f"{RESULTS_TAB}!A1:I1", safe="")
+        url = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
+               f"/values/{rng}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS")
+        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+        verify = os.environ.get("SSL_CERT_FILE") or True
+        with httpx.Client(trust_env=False, proxy=proxy, verify=verify, timeout=20) as c:
+            resp = c.post(url, headers={"Authorization": f"Bearer {creds.token}"},
+                          json={"values": rows})
+        resp.raise_for_status()
+    except Exception as exc:
+        logger.warning("gate-check sheet append failed: %s", exc)
+        return False, str(exc)[:200]
+    return True, f"записано {len(rows)} рядків у вкладку «{RESULTS_TAB}»"
