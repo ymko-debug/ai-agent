@@ -39,7 +39,7 @@ TOOLS = [
   "description":"Read your own notes.",
   "parameters":{"type":"object","properties":{}}}},
  {"type":"function","function":{"name":"delete_memory",
-  "description":"Delete memory records by namespace (whole shelf) or one key. Only when Ruslana explicitly asks to clean/delete memory. Protected shelves corrections/user/notes/skills can never be deleted with this tool.",
+  "description":"Delete memory records by namespace (whole shelf) or one key. Only when Ruslana explicitly asks to clean/delete memory. Protected shelves corrections/notes/skills can never be deleted; user shelf only one exact key at a time, never whole.",
   "parameters":{"type":"object","properties":{"namespace":{"type":"string"},"key":{"type":"string"}},"required":["namespace"]}}},
  {"type":"function","function":{"name":"read_screening_sheet",
   "description":"Read all rows of the 'Відсів агента' tab in Ruslana's Google Sheet. Use to verify what is actually recorded before reporting.",
@@ -142,9 +142,12 @@ def _run_inner(name: str, args: dict) -> str:
             # never deletable by the model, even if it misreads a cleanup
             # request. Those are removed only by Ruslana herself (Supabase
             # panel) or by Olive at her word.
-            if ns in {"corrections", "user", "notes", "skills"}:
+            if ns in {"corrections", "notes", "skills"}:
                 return (f"Полиця {ns} захищена: її не можна видаляти цим "
                         "інструментом. Нічого не видалено.")
+            if ns == "user" and not args.get("key"):
+                return ("Полицю user цілком видаляти не можна. "
+                        "Один точний ключ — можна, вкажи key.")
             if not ns:
                 return "Не вказано полицю. Нічого не видалено."
             rows = get_core_memory(ns)
