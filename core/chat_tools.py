@@ -59,6 +59,9 @@ TOOLS = [
  {"type":"function","function":{"name":"read_own_code",
   "description":"Read your own source code file (e.g. core/chat_tools.py) to diagnose your tools. Read-only.",
   "parameters":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"}},"required":["path"]}}},
+ {"type":"function","function":{"name":"edit_sheet",
+  "description":"Write values into a range of Ruslana's Google Sheet (e.g. move/repair blocks, fix cells). values is a list of rows, each a list of cells. Verify by re-reading after.",
+  "parameters":{"type":"object","properties":{"tab":{"type":"string"},"range_a1":{"type":"string"},"values":{"type":"array","items":{"type":"array","items":{"type":"string"}}}},"required":["tab","range_a1","values"]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -226,6 +229,10 @@ def _run_inner(name: str, args: dict) -> str:
             if start + len(chunk) - 1 < len(lines):
                 out += f"\n... файл має {len(lines)} рядків, далі читай start_line={start+len(chunk)}"
             return out
+        if name == "edit_sheet":
+            from core.sheet_results import edit_sheet
+            ok, msg = edit_sheet(str(args["tab"]), str(args["range_a1"]), args["values"])
+            return msg if ok else f"Редагування не вдалося: {msg}"
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))
