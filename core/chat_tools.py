@@ -174,7 +174,19 @@ def _run_inner(name: str, args: dict) -> str:
             if r.status_code != 200:
                 return f"Скринер відповів {r.status_code}: {r.text[:200]}"
             data = r.json()
-            items = data.get("data") or data.get("companies") or data.get("results") or []
+            items = []
+            if isinstance(data, list):
+                items = data
+            elif isinstance(data, dict):
+                for k in ("data", "companies", "results", "items"):
+                    v = data.get(k)
+                    if isinstance(v, list):
+                        items = v; break
+                    if isinstance(v, dict):
+                        for kk in ("data", "companies", "results", "items"):
+                            if isinstance(v.get(kk), list):
+                                items = v[kk]; break
+            items = [it for it in items if isinstance(it, dict)]
             if not items:
                 return f"Скринер нікого не знайшов (відповідь: {str(data)[:300]})."
             lines = []
