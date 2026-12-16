@@ -87,8 +87,9 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
             units = {prefer_currency: units[prefer_currency]}
         best, best_unit = {}, None
         for unit, vals in units.items():
-            annual = [v for v in vals if v.get("form") in ("10-K", "20-F")]
-            pool = annual or vals
+            # Latest balance wins, quarterly included (10-Q/6-K).
+            # Annual-only gave stale NCAV (MOMO, 16 Dec 2026).
+            pool = vals
             if not pool:
                 continue
             v = max(pool, key=lambda x: x.get("end", ""))
@@ -98,8 +99,8 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
     ca, ca_unit = latest("us-gaap", "AssetsCurrent")
     tl, tl_unit = latest("us-gaap", "Liabilities")
     sh, _ = latest("dei", "EntityCommonStockSharesOutstanding")
-    if not sh:
-        sh, _ = latest("us-gaap", "WeightedAverageNumberOfSharesOutstandingBasic")
+    # Never weighted-average shares for NCAV: that field is for EPS.
+    # No shares-outstanding fact -> shares None, reported honestly.
     ni, _ = latest("us-gaap", "NetIncomeLoss")
     eps, _ = latest("us-gaap", "EarningsPerShareDiluted")
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
