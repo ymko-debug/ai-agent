@@ -70,6 +70,20 @@ def load_watchlist(path: Path = WATCHLIST_PATH) -> list[dict]:
     for d in DEFAULT_WATCHLIST:
         if d["symbol"] not in have:
             entries.append(dict(d))
+    # Sheet is source of truth for buy marks; embedded list is fallback.
+    try:
+        from core.sheet_thresholds import fetch_thresholds
+        sheet = fetch_thresholds()
+        if sheet:
+            by_symbol = {e["symbol"]: e for e in entries}
+            for s in sheet:
+                cur = by_symbol.get(s["symbol"])
+                if cur is not None:
+                    cur["buy_price"] = s["buy_price"]
+                else:
+                    entries.append(dict(s))
+    except Exception as exc:
+        logger.warning("sheet thresholds override failed: %s", exc)
     return entries
 
 
