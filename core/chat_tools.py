@@ -54,14 +54,14 @@ TOOLS = [
   "description":"Screen Japanese listed companies for net-net candidates via EDINET DB screener (net_cash_ratio = NCAV / market cap; >=1 price below NCAV, >=1.5 Graham buy zone). Returns candidates; verify each with company_financials at live price before recording.",
   "parameters":{"type":"object","properties":{"min_ratio":{"type":"number"}},"required":[]}}},
  {"type":"function","function":{"name":"record_ncav_candidate",
-  "description":"Append a net-net candidate block to the main NCAV tab (Аркуш1). Only for companies that passed screening: price/NCAV computed from official figures, not loss-making. Amounts in millions, same currency as price.",
-  "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"shares_m":{"type":"number"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"source":{"type":"string"},"note":{"type":"string"}},"required":["company","ticker","price","shares_m","current_assets_m","total_liabilities_m","source"]}}},
+  "description":"Insert a net-net candidate block into its country section of the main NCAV tab (Аркуш1), creating the section if needed. Only for companies that passed screening: price/NCAV computed from official figures, not loss-making. Amounts in millions, same currency as price. Always fill business (what it does / how it earns, plain words) and conclusion.",
+  "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"shares_m":{"type":"number"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"source":{"type":"string"},"note":{"type":"string"},"business":{"type":"string"},"conclusion":{"type":"string"}},"required":["company","ticker","price","shares_m","current_assets_m","total_liabilities_m","source","business","conclusion"]}}},
+ {"type":"function","function":{"name":"move_ncav_block",
+  "description":"Move an existing net-net block on the main NCAV tab (Аркуш1) into its country section (e.g. ЯПОНІЯ for .T tickers) and fix its labels. Use when Ruslana says a block stands in the wrong place. One company per call; verify by the tool result, it re-reads the tab.",
+  "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"}},"required":["company"]}}},
  {"type":"function","function":{"name":"read_own_code",
   "description":"Read your own source code file (e.g. core/chat_tools.py) to diagnose your tools. Read-only.",
   "parameters":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"}},"required":["path"]}}},
- {"type":"function","function":{"name":"edit_sheet",
-  "description":"Write values into a range of Ruslana's Google Sheet (e.g. move/repair blocks, fix cells). values is a list of rows, each a list of cells. Verify by re-reading after.",
-  "parameters":{"type":"object","properties":{"tab":{"type":"string"},"range_a1":{"type":"string"},"values":{"type":"array","items":{"type":"array","items":{"type":"string"}}}},"required":["tab","range_a1","values"]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -211,8 +211,13 @@ def _run_inner(name: str, args: dict) -> str:
             from core.sheet_results import append_ncav_block
             ok, msg = append_ncav_block(args["company"], args["ticker"], args["price"],
                 args["shares_m"], args["current_assets_m"], args["total_liabilities_m"],
-                args["source"], args.get("note",""))
+                args["source"], args.get("note",""),
+                args.get("business",""), args.get("conclusion",""))
             return f"Записано в основну net-net вкладку: {msg}" if ok else f"Запис не вдався: {msg}"
+        if name == "move_ncav_block":
+            from core.sheet_results import move_ncav_block
+            ok, msg = move_ncav_block(args["company"], args.get("ticker",""))
+            return msg if ok else f"Пересування не вдалося: {msg}"
         if name == "read_own_code":
             import os
             path = str(args["path"]).lstrip("/")
@@ -229,10 +234,6 @@ def _run_inner(name: str, args: dict) -> str:
             if start + len(chunk) - 1 < len(lines):
                 out += f"\n... файл має {len(lines)} рядків, далі читай start_line={start+len(chunk)}"
             return out
-        if name == "edit_sheet":
-            from core.sheet_results import edit_sheet
-            ok, msg = edit_sheet(str(args["tab"]), str(args["range_a1"]), args["values"])
-            return msg if ok else f"Редагування не вдалося: {msg}"
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))

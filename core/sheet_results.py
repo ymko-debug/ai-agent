@@ -100,80 +100,256 @@ def read_rows() -> tuple[bool, str]:
 
 
 NCAV_TAB = "Аркуш1"
+# Country sections on the NCAV tab, in sheet order. A block belongs under
+# its section header; the legend always stays last.
+_SECTIONS = ("США", "КИТАЙ", "ЯПОНІЯ")
+_LEGEND_PREFIX = "ЛЕГЕНДА"
 
-def append_ncav_block(company, ticker, price, shares_m, current_assets_m,
-                      total_liabilities_m, source, note=""):
-    """Append a net-net block to the main NCAV tab, verify by re-reading."""
+def _section_for_ticker(ticker: str) -> str:
+    t = (ticker or "").upper()
+    if t.endswith(".T"):
+        return "ЯПОНІЯ"
+    return "США"
+
+def _cell(row, i=0) -> str:
+    return str(row[i]).strip() if row and len(row) > i and row[i] is not None else ""
+
+def _is_section_row(row) -> bool:
+    return _cell(row) in _SECTIONS or _cell(row).startswith(_LEGEND_PREFIX)
+
+def _find_block(rows, company: str):
+    """(start, end) 0-based, end exclusive, of the block whose title
+    contains company; a block runs until the first empty row."""
+    needle = (company or "").strip().lower()
+    for i, row in enumerate(rows):
+        if needle and needle in _cell(row).lower() and "(" in _cell(row):
+            end = i + 1
+            while end < len(rows) and any(_cell(rows[end], j) for j in range(3)):
+                end += 1
+            return i, end
+    return None
+
+def _section_range(rows, section: str):
+    """(header_row, end_row) of a section, or None if absent. End is the
+    next section/legend header or the last non-empty row + 1."""
+    for i, row in enumerate(rows):
+        if _cell(row) == section:
+            end = len(rows)
+            for j in range(i + 1, len(rows)):
+                if _is_section_row(rows[j]):
+                    end = j
+                    break
+            while end > i + 1 and not any(_cell(rows[end - 1], k) for k in range(3)):
+                end -= 1
+            return i, end
+    return None
+
+def _insertion_row(rows, section: str) -> int:
+    """Row index where a new block for section goes: end of the section,
+    or just before the legend when the section does not exist yet
+    (caller then writes the section header first)."""
+    rng = _section_range(rows, section)
+    if rng:
+        return rng[1] + 1  # one blank row after the last block
+    for i, row in enumerate(rows):
+        if _cell(row).startswith(_LEGEND_PREFIX):
+            return i
+    return len(rows)
+
+def _fix_block_labels(block, ticker: str):
+    """Labels the price-watch parser (core.sheet_thresholds) reads:
+    'Макс. ціна за Гремом (2/3 NCAV), ¥'. The old 'Межа купівлі' label
+    was invisible to it, so the company never entered the watchlist."""
+    cur = "¥" if (ticker or "").upper().endswith(".T") else "$"
+    out = []
+    for row in block:
+        row = list(row)
+        if row and str(row[0]).startswith("Межа купівлі"):
+            row[0] = f"Макс. ціна за Гремом (2/3 NCAV), {cur}"
+        elif row and str(row[0]).startswith("NCAV на акцію") and "," not in str(row[0]):
+            row[0] = f"NCAV на акцію, {cur}"
+        elif row and str(row[0]) == "Ціна акції":
+            row[0] = f"Ціна акції, {cur}"
+        out.append(row)
+    return out
+
+def _ncav_api():
+    """(sheet_id, token) or (None, error)."""
     from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
     info = _credentials_info()
     if info is None:
-        return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
-    sheet_id = os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID)
+        return None, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
+    from google.auth.transport.requests import Request
+    from google.oauth2 import service_account
+    creds = service_account.Credentials.from_service_account_info(
+        info, scopes=["https://www.googleapis.com/auth/spreadsheets"])
+    creds.refresh(Request())
+    return (os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID), creds.token), None
+
+def _ncav_read(sheet_id, token):
+    from urllib.parse import quote
+    rng = quote(f"{NCAV_TAB}!A1:C1000", safe="")
+    url = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}/values/{rng}"
+    proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+    with httpx.Client(timeout=20, proxy=proxy) as c:
+        r = c.get(url, headers={"Authorization": f"Bearer {token}"})
+    r.raise_for_status()
+    return r.json().get("values", [])
+
+def _ncav_sheet_gid(sheet_id, token):
+    url = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
+    proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+    with httpx.Client(timeout=20, proxy=proxy) as c:
+        r = c.get(url, headers={"Authorization": f"Bearer {token}"})
+    r.raise_for_status()
+    for sh in r.json().get("sheets", []):
+        if sh["properties"]["title"] == NCAV_TAB:
+            return sh["properties"]["sheetId"]
+    raise RuntimeError(f"вкладки {NCAV_TAB} нема")
+
+def _ncav_batch(sheet_id, token, requests):
+    url = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
+           ":batchUpdate")
+    proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+    with httpx.Client(timeout=20, proxy=proxy) as c:
+        r = c.post(url, headers={"Authorization": f"Bearer {token}"},
+                   json={"requests": requests})
+    if r.status_code != 200:
+        raise RuntimeError(f"Sheets API {r.status_code}: {r.text[:200]}")
+
+def _ncav_write(sheet_id, token, start_row, values):
+    from urllib.parse import quote
+    rng = quote(f"{NCAV_TAB}!A{start_row + 1}", safe="")
+    url = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
+           f"/values/{rng}?valueInputOption=USER_ENTERED")
+    proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+    with httpx.Client(timeout=20, proxy=proxy) as c:
+        r = c.put(url, headers={"Authorization": f"Bearer {token}"},
+                  json={"values": values})
+    if r.status_code != 200:
+        raise RuntimeError(f"Sheets API {r.status_code}: {r.text[:200]}")
+
+def _ensure_section(sheet_id, token, gid, rows, section):
+    """Insert the section header before the legend if absent.
+    Returns (rows, header_row)."""
+    rng = _section_range(rows, section)
+    if rng:
+        return rows, rng[0]
+    at = _insertion_row(rows, section)
+    _ncav_batch(sheet_id, token, [{"insertDimension": {
+        "range": {"sheetId": gid, "dimension": "ROWS",
+                  "startIndex": at, "endIndex": at + 1},
+        "inheritFromBefore": False}}])
+    _ncav_write(sheet_id, token, at, [[section]])
+    return _ncav_read(sheet_id, token), at
+
+def append_ncav_block(company, ticker, price, shares_m, current_assets_m,
+                      total_liabilities_m, source, note="",
+                      business="", conclusion=""):
+    """Insert a net-net block into its country section (creating the
+    section before the legend when needed), verify by re-reading.
+    Never values:append at A1 — Sheets puts that after the intro rows,
+    above the США section, which is how the first two Japan blocks
+    landed at the top of the tab (16 Dec 2026)."""
+    api, err = _ncav_api()
+    if api is None:
+        return False, err
+    sheet_id, token = api
     try:
         ncav_m = float(current_assets_m) - float(total_liabilities_m)
         ncav_share = ncav_m / float(shares_m)
         ratio = float(price) / ncav_share if ncav_share else None
         verdict = "проходить" if ratio and ratio < 2/3 else "не проходить"
         block = [[f"{company} ({ticker})"],
-                 ["Ціна / NCAV", f"{ratio:.3f}" if ratio else "нема даних", verdict],
-                 ["Дата ціни", date.today().isoformat()],
-                 ["Ціна акції", str(price)],
-                 ["Акцій, млн", str(shares_m)],
-                 ["Оборотні активи, млн", str(current_assets_m)],
-                 ["Всього зобов'язань, млн", str(total_liabilities_m)],
-                 ["NCAV на акцію", f"{ncav_share:.2f}"],
-                 ["Межа купівлі (2/3 NCAV)", f"{ncav_share*2/3:.2f}"],
-                 ["Джерело", source],
-                 ["Примітка", note],
-                 []]
-        from google.auth.transport.requests import Request
-        from google.oauth2 import service_account
-        creds = service_account.Credentials.from_service_account_info(
-            info, scopes=["https://www.googleapis.com/auth/spreadsheets"])
-        creds.refresh(Request())
-        from urllib.parse import quote
-        rng = quote(f"{NCAV_TAB}!A1:B1", safe="")
-        url = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
-               f"/values/{rng}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS")
-        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
-        with httpx.Client(timeout=20, proxy=proxy) as c:
-            r = c.post(url, headers={"Authorization": f"Bearer {creds.token}"},
-                       json={"values": block})
-        if r.status_code != 200:
-            return False, f"Sheets API {r.status_code}: {r.text[:200]}"
-        return True, f"{company}: ціна/NCAV {ratio:.2f}, {verdict}, межа купівлі {ncav_share*2/3:.2f}"
+                 ["Ціна / NCAV", f"{ratio:.3f}" if ratio else "нема даних", verdict]]
+        if business:
+            block.append(["Чим займається / як заробляє", business])
+        block += [["Дата ціни", date.today().isoformat()],
+                  ["Ціна акції", str(price)],
+                  ["Акцій, млн", str(shares_m)],
+                  ["Оборотні активи, млн", str(current_assets_m)],
+                  ["Всього зобов'язань, млн", str(total_liabilities_m)],
+                  ["NCAV на акцію", f"{ncav_share:.2f}"],
+                  ["Межа купівлі (2/3 NCAV)", f"{ncav_share*2/3:.2f}"],
+                  ["Джерело", source],
+                  ["Примітка", note]]
+        if conclusion:
+            block.append(["Висновок", conclusion])
+        block.append([])
+        block = _fix_block_labels(block, ticker)
+        section = _section_for_ticker(ticker)
+        rows = _ncav_read(sheet_id, token)
+        if _find_block(rows, company):
+            return False, f"{company} уже є у вкладці, дубль не пишу"
+        gid = _ncav_sheet_gid(sheet_id, token)
+        rows, _ = _ensure_section(sheet_id, token, gid, rows, section)
+        at = _insertion_row(rows, section)
+        _ncav_batch(sheet_id, token, [{"insertDimension": {
+            "range": {"sheetId": gid, "dimension": "ROWS",
+                      "startIndex": at, "endIndex": at + len(block)},
+            "inheritFromBefore": False}}])
+        _ncav_write(sheet_id, token, at, block)
+        after = _ncav_read(sheet_id, token)
+        found = _find_block(after, company)
+        sec = _section_range(after, section)
+        if not found or not sec or not (sec[0] < found[0] < sec[1] + len(block)):
+            return False, (f"{company}: запис НЕ підтвердився перечитуванням "
+                           f"у розділі {section}. Скажи Руслані чесно.")
+        return True, (f"{company}: ціна/NCAV {ratio:.2f}, {verdict}, "
+                      f"межа купівлі {ncav_share*2/3:.2f}, розділ {section}, "
+                      f"рядок {found[0] + 1}, перевірено перечитуванням")
     except Exception as e:
         logger.warning("ncav append failed: %s", e)
         return False, str(e)[:200]
 
-
-def edit_sheet(tab, range_a1, values):
-    """Write values into a range of a tab, verify by re-reading."""
-    from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
-    info = _credentials_info()
-    if info is None:
-        return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
-    sheet_id = os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID)
+def move_ncav_block(company, ticker=""):
+    """Move an existing block into its country section with
+    moveDimension (values and colours travel together), fix its labels
+    for the price-watch parser, verify by re-reading."""
+    api, err = _ncav_api()
+    if api is None:
+        return False, err
+    sheet_id, token = api
     try:
-        from google.auth.transport.requests import Request
-        from google.oauth2 import service_account
-        creds = service_account.Credentials.from_service_account_info(
-            info, scopes=["https://www.googleapis.com/auth/spreadsheets"])
-        creds.refresh(Request())
-        from urllib.parse import quote
-        rng = quote(f"{tab}!{range_a1}", safe="")
-        url = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
-               f"/values/{rng}?valueInputOption=USER_ENTERED")
-        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
-        with httpx.Client(timeout=20, proxy=proxy) as c:
-            r = c.put(url, headers={"Authorization": f"Bearer {creds.token}"},
-                      json={"values": values})
-            if r.status_code != 200:
-                return False, f"Sheets API {r.status_code}: {r.text[:200]}"
-            r2 = c.get(url.split("?")[0],
-                       headers={"Authorization": f"Bearer {creds.token}"})
-        got = r2.json().get("values", []) if r2.status_code == 200 else []
-        return True, f"записано {len(values)} рядків у {tab}!{range_a1}, перечитано {len(got)}"
+        rows = _ncav_read(sheet_id, token)
+        found = _find_block(rows, company)
+        if not found:
+            return False, f"блоку {company} у вкладці не знайдено"
+        start, end = found
+        title = _cell(rows[start])
+        if not ticker:
+            m = re.search(r"\(([^)]+)\)", title)
+            ticker = m.group(1) if m else ""
+        section = _section_for_ticker(ticker)
+        sec = _section_range(rows, section)
+        if sec and sec[0] < start < sec[1]:
+            return True, f"{company} уже в розділі {section}, рядок {start + 1}"
+        gid = _ncav_sheet_gid(sheet_id, token)
+        rows, _ = _ensure_section(sheet_id, token, gid, rows, section)
+        found = _find_block(rows, company)
+        start, end = found
+        dest = _insertion_row(rows, section)
+        # moveDimension destinationIndex is counted before the move;
+        # when moving down past the source, Sheets expects dest as-is.
+        _ncav_batch(sheet_id, token, [{"moveDimension": {
+            "source": {"sheetId": gid, "dimension": "ROWS",
+                       "startIndex": start, "endIndex": end + 1},
+            "destinationIndex": dest}}])
+        after = _ncav_read(sheet_id, token)
+        found = _find_block(after, company)
+        if not found:
+            return False, f"{company}: після пересування блок не знайдено"
+        fixed = _fix_block_labels(after[found[0]:found[1]], ticker)
+        if fixed != [list(r) for r in after[found[0]:found[1]]]:
+            _ncav_write(sheet_id, token, found[0], fixed)
+            after = _ncav_read(sheet_id, token)
+            found = _find_block(after, company)
+        sec = _section_range(after, section)
+        if not sec or not (sec[0] < found[0]):
+            return False, (f"{company}: пересування НЕ підтвердилося "
+                           "перечитуванням. Скажи Руслані чесно.")
+        return True, (f"{company} тепер у розділі {section}, "
+                      f"рядок {found[0] + 1}, перевірено перечитуванням")
     except Exception as e:
-        logger.warning("sheet edit failed: %s", e)
+        logger.warning("ncav move failed: %s", e)
         return False, str(e)[:200]
