@@ -121,7 +121,18 @@ def company_financials(symbol: str) -> str:
         return d["error"]
     ca, tl, sh = d["current_assets"], d["total_liabilities"], d["shares"]
     bal_ccy = d.get("balance_currency")
-    lines = [f"{d.get('name') or sym} ({sym}): ціна {price} {currency}",
+    lines = [f"{d.get('name') or sym} ({sym}): ціна {price} {currency}"]
+    # Self-check: warn loudly when the balance is stale (>120 days).
+    try:
+        from datetime import date
+        y, m, dd = map(int, str(d["period"])[:10].split("-"))
+        age = (date.today() - date(y, m, dd)).days
+        if age > 120:
+            lines.append(f"УВАГА: баланс старий, {d['period']}, йому {age} днів. "
+                         "NCAV по ньому може бути неактуальний, скажи про це Руслані.")
+    except Exception:
+        pass
+    lines += [
              f"Баланс, період {d['period']}, валюта балансу {bal_ccy}: "
              f"оборотні активи {ca}, усі зобов'язання {tl}, акцій {sh}",
              f"Чистий прибуток {d.get('net_income')}, EPS {d.get('eps')}",
