@@ -58,7 +58,7 @@ TOOLS = [
   "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"shares_m":{"type":"number"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"source":{"type":"string"},"note":{"type":"string"}},"required":["company","ticker","price","shares_m","current_assets_m","total_liabilities_m","source"]}}},
  {"type":"function","function":{"name":"read_own_code",
   "description":"Read your own source code file (e.g. core/chat_tools.py) to diagnose your tools. Read-only.",
-  "parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
+  "parameters":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"}},"required":["path"]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -215,7 +215,13 @@ def _run_inner(name: str, args: dict) -> str:
             if not os.path.isfile(full):
                 return f"Файлу {path} нема."
             with open(full, encoding="utf-8", errors="ignore") as f:
-                return f.read()[:12000]
+                lines = f.read().splitlines()
+            start = max(1, int(args.get("start_line") or 1))
+            chunk = lines[start-1:start+299]
+            out = "\n".join(f"{start+i}: {l}" for i, l in enumerate(chunk))
+            if start + len(chunk) - 1 < len(lines):
+                out += f"\n... файл має {len(lines)} рядків, далі читай start_line={start+len(chunk)}"
+            return out
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))
