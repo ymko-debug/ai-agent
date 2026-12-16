@@ -53,6 +53,12 @@ TOOLS = [
  {"type":"function","function":{"name":"screen_companies",
   "description":"Screen Japanese listed companies for net-net candidates via EDINET DB screener (net_cash_ratio = NCAV / market cap; >=1 price below NCAV, >=1.5 Graham buy zone). Returns candidates; verify each with company_financials at live price before recording.",
   "parameters":{"type":"object","properties":{"min_ratio":{"type":"number"}},"required":[]}}},
+ {"type":"function","function":{"name":"record_ncav_candidate",
+  "description":"Append a net-net candidate block to the main NCAV tab (Аркуш1). Only for companies that passed screening: price/NCAV computed from official figures, not loss-making. Amounts in millions, same currency as price.",
+  "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"shares_m":{"type":"number"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"source":{"type":"string"},"note":{"type":"string"}},"required":["company","ticker","price","shares_m","current_assets_m","total_liabilities_m","source"]}}},
+ {"type":"function","function":{"name":"read_own_code",
+  "description":"Read your own source code file (e.g. core/chat_tools.py) to diagnose your tools. Read-only.",
+  "parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -194,6 +200,22 @@ def _run_inner(name: str, args: dict) -> str:
                 lines.append(str({k: it.get(k) for k in
                     ("name","company_name","code","ticker","net_cash_ratio","market_cap") if it.get(k) is not None}))
             return "\n".join(lines)
+        if name == "record_ncav_candidate":
+            from core.sheet_results import append_ncav_block
+            ok, msg = append_ncav_block(args["company"], args["ticker"], args["price"],
+                args["shares_m"], args["current_assets_m"], args["total_liabilities_m"],
+                args["source"], args.get("note",""))
+            return f"Записано в основну net-net вкладку: {msg}" if ok else f"Запис не вдався: {msg}"
+        if name == "read_own_code":
+            import os
+            path = str(args["path"]).lstrip("/")
+            if ".." in path or not path.endswith((".py",".md")):
+                return "Можна читати тільки .py і .md файли свого коду."
+            full = os.path.join(os.getcwd(), path)
+            if not os.path.isfile(full):
+                return f"Файлу {path} нема."
+            with open(full, encoding="utf-8", errors="ignore") as f:
+                return f.read()[:12000]
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))

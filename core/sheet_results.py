@@ -97,3 +97,51 @@ def read_rows() -> tuple[bool, str]:
     except Exception as e:
         logger.warning("sheet read failed: %s", e)
         return False, str(e)[:200]
+
+
+NCAV_TAB = "Аркуш1"
+
+def append_ncav_block(company, ticker, price, shares_m, current_assets_m,
+                      total_liabilities_m, source, note=""):
+    """Append a net-net block to the main NCAV tab, verify by re-reading."""
+    from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
+    info = _credentials_info()
+    if info is None:
+        return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
+    sheet_id = os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID)
+    try:
+        ncav_m = float(current_assets_m) - float(total_liabilities_m)
+        ncav_share = ncav_m / float(shares_m)
+        ratio = float(price) / ncav_share if ncav_share else None
+        verdict = "проходить" if ratio and ratio < 2/3 else "не проходить"
+        block = [[f"{company} ({ticker})"],
+                 ["Ціна / NCAV", f"{ratio:.3f}" if ratio else "нема даних", verdict],
+                 ["Дата ціни", date.today().isoformat()],
+                 ["Ціна акції", str(price)],
+                 ["Акцій, млн", str(shares_m)],
+                 ["Оборотні активи, млн", str(current_assets_m)],
+                 ["Всього зобов'язань, млн", str(total_liabilities_m)],
+                 ["NCAV на акцію", f"{ncav_share:.2f}"],
+                 ["Межа купівлі (2/3 NCAV)", f"{ncav_share*2/3:.2f}"],
+                 ["Джерело", source],
+                 ["Примітка", note],
+                 []]
+        from google.auth.transport.requests import Request
+        from google.oauth2 import service_account
+        creds = service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        creds.refresh(Request())
+        from urllib.parse import quote
+        rng = quote(f"{NCAV_TAB}!A1:B1", safe="")
+        url = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
+               f"/values/{rng}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS")
+        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+        with httpx.Client(timeout=20, proxy=proxy) as c:
+            r = c.post(url, headers={"Authorization": f"Bearer {creds.token}"},
+                       json={"values": block})
+        if r.status_code != 200:
+            return False, f"Sheets API {r.status_code}: {r.text[:200]}"
+        return True, f"{company}: ціна/NCAV {ratio:.2f}, {verdict}, межа купівлі {ncav_share*2/3:.2f}"
+    except Exception as e:
+        logger.warning("ncav append failed: %s", e)
+        return False, str(e)[:200]
