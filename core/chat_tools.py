@@ -200,8 +200,9 @@ def _run_inner(name: str, args: dict) -> str:
                 return f"Скринер нікого не знайшов (відповідь: {str(data)[:300]})."
             lines = []
             for it in items[:30]:
-                lines.append(str({k: it.get(k) for k in
-                    ("name","company_name","code","ticker","net_cash_ratio","market_cap") if it.get(k) is not None}))
+                picked = {k: it.get(k) for k in
+                    ("name","company_name","code","ticker","net_cash_ratio","market_cap") if it.get(k) is not None}
+                lines.append(str(picked) if picked else str(it)[:400])
             return "\n".join(lines)
         if name == "record_ncav_candidate":
             from core.sheet_results import append_ncav_block
