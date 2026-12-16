@@ -353,3 +353,35 @@ def move_ncav_block(company, ticker=""):
     except Exception as e:
         logger.warning("ncav move failed: %s", e)
         return False, str(e)[:200]
+
+
+def edit_sheet(tab, range_a1, values):
+    """Write values into a range of a tab, verify by re-reading."""
+    from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
+    info = _credentials_info()
+    if info is None:
+        return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
+    sheet_id = os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID)
+    try:
+        from google.auth.transport.requests import Request
+        from google.oauth2 import service_account
+        creds = service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        creds.refresh(Request())
+        from urllib.parse import quote
+        rng = quote(f"{tab}!{range_a1}", safe="")
+        url = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
+               f"/values/{rng}?valueInputOption=USER_ENTERED")
+        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+        with httpx.Client(timeout=20, proxy=proxy) as c:
+            r = c.put(url, headers={"Authorization": f"Bearer {creds.token}"},
+                      json={"values": values})
+            if r.status_code != 200:
+                return False, f"Sheets API {r.status_code}: {r.text[:200]}"
+            r2 = c.get(url.split("?")[0],
+                       headers={"Authorization": f"Bearer {creds.token}"})
+        got = r2.json().get("values", []) if r2.status_code == 200 else []
+        return True, f"записано {len(values)} рядків у {tab}!{range_a1}, перечитано {len(got)}"
+    except Exception as e:
+        logger.warning("sheet edit failed: %s", e)
+        return False, str(e)[:200]
