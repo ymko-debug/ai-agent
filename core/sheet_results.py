@@ -1,9 +1,10 @@
-"""Append gate-check results to tab "Відсів агента" in Ruslana's sheet.
+"""Write screening results and NCAV blocks in Ruslana's sheet.
 
-The agent writes ONLY to this tab (hard-coded range); DCF/NCAV tabs are
-read-only in code (core.sheet_thresholds). Same service account env
-GOOGLE_SERVICE_ACCOUNT_JSON, now shared as Editor. Failure is reported
-honestly to the user; the chat report is delivered regardless.
+Writes go through bounded tools only: appends to "Відсів агента", NCAV
+blocks on the main tab, and edit_sheet for one small explicit range
+(validated, no formulas, verified cell by cell on re-read). Same service
+account env GOOGLE_SERVICE_ACCOUNT_JSON, shared as Editor. Failure is
+reported honestly to the user; the chat report is delivered regardless.
 """
 from __future__ import annotations
 import json, logging, os, re
@@ -355,8 +356,81 @@ def move_ncav_block(company, ticker=""):
         return False, str(e)[:200]
 
 
+_A1_RANGE_RE = re.compile(r"^([A-Z]{1,3})([1-9][0-9]*)(?::([A-Z]{1,3})([1-9][0-9]*))?$")
+_MAX_EDIT_ROWS, _MAX_EDIT_COLS, _MAX_EDIT_CELLS = 50, 20, 200
+
+
+def _col_number(letters: str) -> int:
+    n = 0
+    for ch in letters:
+        n = n * 26 + (ord(ch) - 64)
+    return n
+
+
+def _validate_edit(tab, range_a1, values) -> str:
+    """Return an error message, or '' when the edit is small and explicit.
+
+    One generic tool, but bounded: an explicit A1 range whose shape matches
+    the values, at most 200 cells, and no formulas. A model mistake can then
+    damage at most one small, named block -- never a whole tab, and never
+    plant a formula through USER_ENTERED.
+    """
+    if not isinstance(tab, str) or not tab.strip() or "!" in tab:
+        return "не вказано вкладку"
+    m = _A1_RANGE_RE.match(str(range_a1).strip().upper())
+    if not m:
+        return f"діапазон має бути явним, як B12 або B12:D14, а не {range_a1!r}"
+    c1, r1 = _col_number(m.group(1)), int(m.group(2))
+    c2, r2 = (_col_number(m.group(3)), int(m.group(4))) if m.group(3) else (c1, r1)
+    if c2 < c1 or r2 < r1:
+        return "діапазон записаний навпаки"
+    rows, cols = r2 - r1 + 1, c2 - c1 + 1
+    if rows > _MAX_EDIT_ROWS or cols > _MAX_EDIT_COLS or rows * cols > _MAX_EDIT_CELLS:
+        return (f"завелике редагування: {rows}x{cols}; межа "
+                f"{_MAX_EDIT_ROWS} рядків, {_MAX_EDIT_COLS} стовпців, "
+                f"{_MAX_EDIT_CELLS} клітинок за раз")
+    if not isinstance(values, list) or len(values) != rows:
+        return f"значень має бути рівно {rows} рядків під діапазон {range_a1}"
+    for row in values:
+        if not isinstance(row, list) or len(row) != cols:
+            return f"кожен рядок має мати рівно {cols} клітинок під діапазон {range_a1}"
+        for cell in row:
+            if isinstance(cell, str) and cell.lstrip().startswith("="):
+                return "формули через edit_sheet заборонені, тільки значення"
+    return ""
+
+
+def _values_match(want, got) -> bool:
+    """Exact check of the re-read range; trailing empty cells may be trimmed
+    by the Sheets API, numbers come back as formatted strings."""
+    def norm(v):
+        s = str(v).strip()
+        try:
+            return ("num", float(s.replace(",", ".")))
+        except ValueError:
+            return ("str", s)
+    if len(got) > len(want):
+        return False
+    for i, row in enumerate(want):
+        got_row = got[i] if i < len(got) else []
+        if len(got_row) > len(row):
+            return False
+        for j, cell in enumerate(row):
+            got_cell = got_row[j] if j < len(got_row) else ""
+            if norm(cell) != norm(got_cell):
+                return False
+    return True
+
+
 def edit_sheet(tab, range_a1, values):
-    """Write values into a range of a tab, verify by re-reading."""
+    """Write values into a small explicit range, verify by re-reading.
+
+    Success is reported only when the re-read range matches what was sent;
+    a failed or mismatching re-read is reported honestly as unconfirmed.
+    """
+    error = _validate_edit(tab, range_a1, values)
+    if error:
+        return False, error
     from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
     info = _credentials_info()
     if info is None:
@@ -380,8 +454,17 @@ def edit_sheet(tab, range_a1, values):
                 return False, f"Sheets API {r.status_code}: {r.text[:200]}"
             r2 = c.get(url.split("?")[0],
                        headers={"Authorization": f"Bearer {creds.token}"})
-        got = r2.json().get("values", []) if r2.status_code == 200 else []
-        return True, f"записано {len(values)} рядків у {tab}!{range_a1}, перечитано {len(got)}"
+        if r2.status_code != 200:
+            return False, (f"запис у {tab}!{range_a1} НЕ підтвердився: "
+                           f"перечитання дало Sheets API {r2.status_code}. "
+                           "Скажи Руслані чесно.")
+        got = r2.json().get("values", [])
+        if not _values_match(values, got):
+            return False, (f"запис у {tab}!{range_a1} НЕ підтвердився: "
+                           "перечитані значення не збігаються з надісланими. "
+                           "Скажи Руслані чесно.")
+        return True, (f"записано {len(values)} рядків у {tab}!{range_a1}, "
+                      "перечитано і звірено по клітинках")
     except Exception as e:
         logger.warning("sheet edit failed: %s", e)
         return False, str(e)[:200]
