@@ -35,7 +35,8 @@ def test_fetch_price_failure_returns_none():
         assert prices.fetch_price("LULU") is None
 
 
-def test_add_and_remove(tmp_path):
+def test_add_and_remove(tmp_path, monkeypatch):
+    monkeypatch.setattr(prices, "DEFAULT_WATCHLIST", [])
     path = tmp_path / "watchlist.json"
     prices.add_entry("Lululemon", "lulu", "US", buy_price=131.89, path=path)
     prices.add_entry("Alior Bank", "ALR.WA", "PL", path=path)
@@ -52,7 +53,8 @@ def test_add_and_remove(tmp_path):
     assert [e["symbol"] for e in prices.load_watchlist(path)] == ["LULU"]
 
 
-def test_check_all_status_math(tmp_path):
+def test_check_all_status_math(tmp_path, monkeypatch):
+    monkeypatch.setattr(prices, "DEFAULT_WATCHLIST", [])
     path = tmp_path / "watchlist.json"
     prices.add_entry("Lululemon", "LULU", "US", buy_price=131.89, path=path)
     prices.add_entry("Adobe", "ADBE", "US", buy_price=280.26, path=path)
