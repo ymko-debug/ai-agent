@@ -42,8 +42,10 @@ TOOLS = [
   "description":"Delete memory records by namespace (whole shelf) or one key. Only when Ruslana explicitly asks to clean/delete memory. Protected shelves corrections/notes/skills can never be deleted; user shelf only one exact key at a time, never whole.",
   "parameters":{"type":"object","properties":{"namespace":{"type":"string"},"key":{"type":"string"}},"required":["namespace"]}}},
  {"type":"function","function":{"name":"read_screening_sheet",
-  "description":"Read all rows of the 'Відсів агента' tab in Ruslana's Google Sheet. Use to verify what is actually recorded before reporting.",
-  "parameters":{"type":"object","properties":{}}}},
+  "description":"Read rows of a tab in one of Ruslana's Google Sheets to verify what is actually recorded before reporting. No arguments reads the 'Відсів агента' tab of the main sheet, as before. file is a NAME from the allowlist only ('головна' default, or 'паперовий портфель' for the separate paper-portfolio file, whose tab defaults to 'Аркуш1'); never pass a spreadsheet ID. tab optionally names another tab in that file.",
+  "parameters":{"type":"object","properties":{
+    "file":{"type":"string","enum":["головна","паперовий портфель"]},
+    "tab":{"type":"string"}}}}},
  {"type":"function","function":{"name":"write_skill",
   "description":"Write or update your own skill: a step-by-step procedure you follow for a recurring task. Key is a short name, value the procedure text. You develop these yourself.",
   "parameters":{"type":"object","properties":{"key":{"type":"string"},"value":{"type":"string"}},"required":["key","value"]}}},
@@ -63,8 +65,8 @@ TOOLS = [
   "description":"Read your own source code file (e.g. core/chat_tools.py) to diagnose your tools. Read-only.",
   "parameters":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"}},"required":["path"]}}},
  {"type":"function","function":{"name":"edit_sheet",
-  "description":"Write values into a range of Ruslana's Google Sheet (e.g. move/repair blocks, fix cells). values is a list of rows, each a list of cells. Verify by re-reading after.",
-  "parameters":{"type":"object","properties":{"tab":{"type":"string"},"range_a1":{"type":"string"},"values":{"type":"array","items":{"type":"array","items":{"type":"string"}}}},"required":["tab","range_a1","values"]}}},
+  "description":"Write values into a small explicit range of one of Ruslana's Google Sheets (e.g. move/repair blocks, fix cells, add journal columns). values is a list of rows, each a list of cells, shape exactly matching range_a1; formulas are refused. file is a NAME from the allowlist only ('головна' default, or 'паперовий портфель' for the separate paper-portfolio file); never pass a spreadsheet ID, other files are refused. The tool re-reads the range and reports success only when it matches.",
+  "parameters":{"type":"object","properties":{"tab":{"type":"string"},"range_a1":{"type":"string"},"values":{"type":"array","items":{"type":"array","items":{"type":"string"}}},"file":{"type":"string","enum":["головна","паперовий портфель"]}},"required":["tab","range_a1","values"]}}},
  {"type":"function","function":{"name":"run_in_sandbox",
   "description":"Run Python code in an isolated E2B sandbox (fresh machine per call, 60s limit, no internet) and get stdout/stderr/result/error back. Use to reproduce an error, test a fix, or check a calculation before claiming it works - pass test/fake data inside the code. The sandbox has NO access to API keys, the Google Sheet or Telegram, and nothing you run there changes the main code: a patch to the main code is only with Ruslana's word, after you show her the change and the sandbox test result.",
   "parameters":{"type":"object","properties":{"code":{"type":"string","description":"self-contained Python code, print() what you want to see"},"timeout_seconds":{"type":"integer","description":"optional, max 60"}},"required":["code"]}}},
@@ -166,7 +168,8 @@ def _run_inner(name: str, args: dict) -> str:
             return f"Видалено записів: {n} з полиці {ns}."
         if name == "read_screening_sheet":
             from core.sheet_results import read_rows
-            ok, text = read_rows()
+            ok, text = read_rows(file=args.get("file"),
+                                 tab=args.get("tab"))
             return text if ok else f"Не вдалося прочитати таблицю: {text}"
         if name == "write_skill":
             from core.db import upsert_memory_with_embedding
@@ -251,7 +254,8 @@ def _run_inner(name: str, args: dict) -> str:
             return out
         if name == "edit_sheet":
             from core.sheet_results import edit_sheet
-            ok, msg = edit_sheet(str(args["tab"]), str(args["range_a1"]), args["values"])
+            ok, msg = edit_sheet(str(args["tab"]), str(args["range_a1"]),
+                                 args["values"], file=args.get("file"))
             return msg if ok else f"Редагування не вдалося: {msg}"
         if name == "run_in_sandbox":
             from core.sandbox import run_in_sandbox

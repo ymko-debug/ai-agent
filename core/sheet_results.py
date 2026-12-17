@@ -1,10 +1,14 @@
-"""Write screening results and NCAV blocks in Ruslana's sheet.
+"""Write screening results and NCAV blocks in Ruslana's sheets.
 
 Writes go through bounded tools only: appends to "Відсів агента", NCAV
 blocks on the main tab, and edit_sheet for one small explicit range
-(validated, no formulas, verified cell by cell on re-read). Same service
-account env GOOGLE_SERVICE_ACCOUNT_JSON, shared as Editor. Failure is
-reported honestly to the user; the chat report is delivered regardless.
+(validated, no formulas, verified cell by cell on re-read). edit_sheet
+and read_rows take an optional file NAME from a fixed allowlist (main
+sheet by default, paper portfolio); the model never passes a raw
+spreadsheet ID, so a mistake cannot reach any other file. Same service
+account env GOOGLE_SERVICE_ACCOUNT_JSON, shared as Editor on each
+allowed file. Failure is reported honestly to the user; the chat
+report is delivered regardless.
 """
 from __future__ import annotations
 import json, logging, os, re
@@ -14,6 +18,46 @@ import httpx
 logger = logging.getLogger(__name__)
 RESULTS_TAB = "Відсів агента"
 HEADER = ["Дата","Компанія","Тікер","Ціна","P/E","Збиткові роки","Вердикт","Біда зовні/всередині","Джерело"]
+
+# Allowlist of files the sheet tools may touch, by NAME. The model passes
+# a name, never a spreadsheet ID: IDs live here / in env only, so an
+# invented or copied ID is refused instead of opening a new file to
+# writes. Adding a file is a code change with Ruslana's word.
+MAIN_FILE = "головна"
+PAPER_FILE = "паперовий портфель"
+PAPER_SHEET_ID = "1_0tBL44o9tevTLsCQpT3ZigD4n5dKxlrWPOZFqd8sGM"
+PAPER_TAB = "Аркуш1"
+_FILE_ALIASES = {
+    "": MAIN_FILE,
+    "головна": MAIN_FILE,
+    "головна таблиця": MAIN_FILE,
+    "main": MAIN_FILE,
+    "паперовий портфель": PAPER_FILE,
+    "паперовий": PAPER_FILE,
+    "паперовий портфель — тіньові інвестиції": PAPER_FILE,
+    "паперовий портфель - тіньові інвестиції": PAPER_FILE,
+    "paper": PAPER_FILE,
+    "paper portfolio": PAPER_FILE,
+}
+
+
+def resolve_sheet_file(file=None):
+    """(canonical name, spreadsheet ID, error) for an allowlisted file.
+
+    No file (or an empty one) means the main sheet, as before. Anything
+    outside the allowlist -- including a raw spreadsheet ID -- is
+    refused with the allowed names, and nothing is read or written."""
+    key = " ".join(str(file or "").strip().lower().split())
+    name = _FILE_ALIASES.get(key)
+    if name is None:
+        return None, None, (f"файл {file!r} не дозволений. Дозволені тільки: "
+                            f"«{MAIN_FILE}» (за замовчуванням) і "
+                            f"«{PAPER_FILE}». Передай назву, не ID.")
+    if name == PAPER_FILE:
+        return name, os.environ.get("PAPER_PORTFOLIO_SHEET_ID",
+                                    PAPER_SHEET_ID), ""
+    from core.sheet_thresholds import DEFAULT_SHEET_ID
+    return name, os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID), ""
 _JSON_RE = re.compile(r"```json\s*(\[.*?\])\s*```", re.DOTALL)
 
 def parse_result_rows(answer: str, today: Optional[str] = None) -> list[list[str]]:
@@ -69,13 +113,27 @@ def append_rows(rows: list[list[str]]) -> tuple[bool, str]:
         return False, str(exc)[:200]
     return True, f"записано {len(rows)} рядків у вкладку «{RESULTS_TAB}»"
 
-def read_rows() -> tuple[bool, str]:
-    """Read all rows of RESULTS_TAB. Returns (ok, text table or error)."""
-    from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
+def read_rows(file=None, tab=None) -> tuple[bool, str]:
+    """Read rows of a tab in an allowlisted file.
+
+    Defaults keep the old behaviour exactly: main file, RESULTS_TAB,
+    A1:I200. file="паперовий портфель" reads that file's «Аркуш1» wider
+    (A1:Z200) so the journal columns past I are visible for verifying
+    edits; an explicit tab is read wide too. Returns (ok, text table
+    or honest error); a file outside the allowlist is refused."""
+    name, sheet_id, error = resolve_sheet_file(file)
+    if error:
+        return False, error
+    if tab is not None and (not isinstance(tab, str) or not tab.strip()
+                            or "!" in tab):
+        return False, "не вказано вкладку"
+    tab = tab.strip() if isinstance(tab, str) and tab.strip() else (
+        PAPER_TAB if name == PAPER_FILE else RESULTS_TAB)
+    wide = name == PAPER_FILE or tab != RESULTS_TAB
+    from core.sheet_thresholds import _credentials_info
     info = _credentials_info()
     if info is None:
         return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
-    sheet_id = os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID)
     try:
         from google.auth.transport.requests import Request
         from google.oauth2 import service_account
@@ -83,7 +141,7 @@ def read_rows() -> tuple[bool, str]:
             info, scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
         creds.refresh(Request())
         from urllib.parse import quote
-        rng = quote(f"{RESULTS_TAB}!A1:I200", safe="")
+        rng = quote(f"{tab}!A1:{'Z' if wide else 'I'}200", safe="")
         url = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}/values/{rng}"
         proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
         with httpx.Client(timeout=20, proxy=proxy) as c:
@@ -422,20 +480,25 @@ def _values_match(want, got) -> bool:
     return True
 
 
-def edit_sheet(tab, range_a1, values):
+def edit_sheet(tab, range_a1, values, file=None):
     """Write values into a small explicit range, verify by re-reading.
 
-    Success is reported only when the re-read range matches what was sent;
-    a failed or mismatching re-read is reported honestly as unconfirmed.
+    file is an allowlisted NAME (see resolve_sheet_file); no file means
+    the main sheet, as before. All existing bounds stay: explicit range
+    matching the values' shape, at most 200 cells, no formulas. Success
+    is reported only when the re-read range matches what was sent; a
+    failed or mismatching re-read is reported honestly as unconfirmed.
     """
     error = _validate_edit(tab, range_a1, values)
     if error:
         return False, error
-    from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
+    name, sheet_id, error = resolve_sheet_file(file)
+    if error:
+        return False, error
+    from core.sheet_thresholds import _credentials_info
     info = _credentials_info()
     if info is None:
         return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
-    sheet_id = os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID)
     try:
         from google.auth.transport.requests import Request
         from google.oauth2 import service_account
@@ -455,15 +518,15 @@ def edit_sheet(tab, range_a1, values):
             r2 = c.get(url.split("?")[0],
                        headers={"Authorization": f"Bearer {creds.token}"})
         if r2.status_code != 200:
-            return False, (f"запис у {tab}!{range_a1} НЕ підтвердився: "
+            return False, (f"запис у файл «{name}», {tab}!{range_a1} НЕ підтвердився: "
                            f"перечитання дало Sheets API {r2.status_code}. "
                            "Скажи Руслані чесно.")
         got = r2.json().get("values", [])
         if not _values_match(values, got):
-            return False, (f"запис у {tab}!{range_a1} НЕ підтвердився: "
+            return False, (f"запис у файл «{name}», {tab}!{range_a1} НЕ підтвердився: "
                            "перечитані значення не збігаються з надісланими. "
                            "Скажи Руслані чесно.")
-        return True, (f"записано {len(values)} рядків у {tab}!{range_a1}, "
+        return True, (f"записано {len(values)} рядків у файл «{name}», {tab}!{range_a1}, "
                       "перечитано і звірено по клітинках")
     except Exception as e:
         logger.warning("sheet edit failed: %s", e)
