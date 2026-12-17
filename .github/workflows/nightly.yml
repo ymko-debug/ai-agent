@@ -1,9 +1,10 @@
 name: Nightly agent work
 # Deep models work at night: price crossings, memory review, summary.
-# 04:17 UTC = 05:17 Vienna (winter) / 06:17 (summer).
+# 23:17 UTC = 00:17 Vienna (winter) / 01:17 (summer). Backup 00:17 UTC.
 on:
   schedule:
-    - cron: "17 4 * * *"
+    - cron: "17 23 * * *"
+    - cron: "17 0 * * *"
   workflow_dispatch:
 
 jobs:
