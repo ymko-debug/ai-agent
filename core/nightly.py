@@ -8,7 +8,41 @@ Result goes to Ruslana in Telegram. Silent price section if no crossings.
 """
 from __future__ import annotations
 import logging, os
+from datetime import datetime, timedelta, timezone
 logger = logging.getLogger(__name__)
+
+# Two GitHub crons fire nightly (00:17 Vienna + 01:17 backup in case the
+# first is skipped). The backup must not repeat a completed run: skip if
+# the last completion is younger than this window. A manual daytime run
+# still works. If the marker cannot be read, run anyway — a duplicate
+# report is better than silence.
+SKIP_WINDOW = timedelta(hours=3)
+_MARKER_NAMESPACE = "nightly"
+_MARKER_KEY = "last_completed"
+
+def _recently_completed(now: datetime | None = None) -> bool:
+    try:
+        from core.db import get_core_memory
+        rows = get_core_memory(_MARKER_NAMESPACE)
+        for row in rows:
+            if row.get("key") == _MARKER_KEY:
+                done = datetime.fromisoformat(row["value"])
+                if done.tzinfo is None:
+                    done = done.replace(tzinfo=timezone.utc)
+                return (now or datetime.now(timezone.utc)) - done < SKIP_WINDOW
+        return False
+    except Exception:
+        logger.exception("nightly completion marker unreadable; running anyway")
+        return False
+
+def _mark_completed(now: datetime | None = None) -> None:
+    try:
+        from core.db import update_core_memory
+        update_core_memory(_MARKER_NAMESPACE, _MARKER_KEY,
+                           (now or datetime.now(timezone.utc)).isoformat(),
+                           source="nightly", confidence=1.0)
+    except Exception:
+        logger.exception("nightly completion marker write failed")
 
 def _price_section() -> str:
     from core.prices import check_all, load_watchlist, save_watchlist
@@ -102,6 +136,11 @@ def _netnet_section() -> str:
         return "🔎 Net-net пошук цієї ночі не вдався."
 
 def run_nightly() -> dict:
+    if _recently_completed():
+        logger.info("nightly already completed within %s; backup run skipped",
+                    SKIP_WINDOW)
+        return {"sent": False, "skipped": True,
+                "text": "Нічна робота вже виконана; запасний запуск пропущено."}
     sections = [s for s in (_price_section(), _memory_section(),
                             _corrections_section(), _netnet_section(), _improvement_section()) if s]
     text = "\n\n".join(sections) if sections else "🌙 Нічна перевірка: усе спокійно."
@@ -114,4 +153,8 @@ def run_nightly() -> dict:
             sent = True
         except Exception:
             logger.exception("nightly telegram send failed")
-    return {"sent": sent, "text": text}
+    # Mark only when the report actually went out (or no chat is configured):
+    # if sending failed, the backup run an hour later should retry.
+    if sent or not chat_id:
+        _mark_completed()
+    return {"sent": sent, "skipped": False, "text": text}
