@@ -370,6 +370,19 @@ async def nightly(request: Request):
     return await run_in_threadpool(run_nightly)
 
 
+@app.post("/background")
+async def background(request: Request):
+    """Daytime background review; called by GitHub Actions cron.
+    Same secret as nightly. Tied to new data, not to the hour."""
+    import os as _os
+    secret = _os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
+    if not secret or request.headers.get("x-nightly-secret") != secret:
+        raise HTTPException(status_code=403, detail="forbidden")
+    from fastapi.concurrency import run_in_threadpool
+    from core.background import run_background
+    return await run_in_threadpool(run_background)
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "calls_today": daily_call_count()}

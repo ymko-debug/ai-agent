@@ -67,3 +67,4 @@ psycopg2-binary
 tavily-python
 pymupdf
 google-auth
+e2b-code-interpreter==2.11.14

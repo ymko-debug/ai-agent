@@ -85,7 +85,7 @@ logger = logging.getLogger(__name__)
 # Main entry point — called by app.py
 # ---------------------------------------------------------------------------
 
-def process_user_message(
+def _process_user_message(
     prompt:            str,
     session_id:        str,
     use_search:        bool = True,
@@ -107,6 +107,10 @@ def process_user_message(
     _tlog = handle_tool_log_command(prompt)
     if _tlog is not None:
         return _tlog
+    from core.background import handle_proposals_command
+    _prop = handle_proposals_command(prompt)
+    if _prop is not None:
+        return _prop
 
     # ── Corrections journal ("поправка: ...", "журнал поправок") ──────────
     from core.corrections import handle_correction_command
@@ -329,3 +333,17 @@ def process_user_message(
         "provider":     provider,
         "search_label": "🌐 browser" if browser_ran else ("🔍 searched" if search_ran else "💭 no search"),
     }
+
+
+def process_user_message(prompt, session_id, use_search=True,
+                         provider_override=None):
+    """Entry point. Marks live-conversation activity so daytime
+    background work yields while Ruslana is talking to the agent."""
+    from core.signals import conversation_finished, conversation_started
+    conversation_started()
+    try:
+        return _process_user_message(
+            prompt=prompt, session_id=session_id, use_search=use_search,
+            provider_override=provider_override)
+    finally:
+        conversation_finished()

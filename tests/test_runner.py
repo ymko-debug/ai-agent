@@ -106,3 +106,34 @@ def test_run_is_logged_with_input_tools_and_result():
     assert entry["input"] == "ціни?"
     assert entry["tools"][0]["name"] == "check_prices"
     assert entry["result"] == "Готово."
+
+
+
+def test_max_rounds_is_twelve():
+    # OpenAI SDK default 10, task agents 8-15; 6 hit real tasks 17 Dec.
+    from core.runner import MAX_ROUNDS
+    assert MAX_ROUNDS == 12
+
+
+def test_identical_calls_stop_early_without_progress():
+    looping = _client(*[_msg(tool_calls=[_tool_call()])] * 12)
+    with patch("core.runner._client_for", return_value=looping), \
+         patch("core.chat_tools._run", return_value="ціни ok") as run, \
+         patch("core.runner.record_run"):
+        answer, _ = run_conversation(
+            [{"role": "user", "content": "ціни"}], lanes=LANES[:1])
+    assert "повторів" in answer
+    assert run.call_count == 2   # third identical call never executes
+
+
+def test_varied_calls_may_use_more_than_six_rounds():
+    msgs = [_msg(tool_calls=[_tool_call(args='{"n": %d}' % i)])
+            for i in range(8)] + [_msg(content="Готово після восьми.")]
+    client = _client(*msgs)
+    with patch("core.runner._client_for", return_value=client), \
+         patch("core.chat_tools._run", return_value="ok"), \
+         patch("core.runner.record_run"):
+        answer, _ = run_conversation(
+            [{"role": "user", "content": "довге завдання"}],
+            lanes=LANES[:1])
+    assert answer == "Готово після восьми."

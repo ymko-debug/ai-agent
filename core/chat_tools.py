@@ -65,6 +65,9 @@ TOOLS = [
  {"type":"function","function":{"name":"edit_sheet",
   "description":"Write values into a range of Ruslana's Google Sheet (e.g. move/repair blocks, fix cells). values is a list of rows, each a list of cells. Verify by re-reading after.",
   "parameters":{"type":"object","properties":{"tab":{"type":"string"},"range_a1":{"type":"string"},"values":{"type":"array","items":{"type":"array","items":{"type":"string"}}}},"required":["tab","range_a1","values"]}}},
+ {"type":"function","function":{"name":"run_in_sandbox",
+  "description":"Run Python code in an isolated E2B sandbox (fresh machine per call, 60s limit, no internet) and get stdout/stderr/result/error back. Use to reproduce an error, test a fix, or check a calculation before claiming it works - pass test/fake data inside the code. The sandbox has NO access to API keys, the Google Sheet or Telegram, and nothing you run there changes the main code: a patch to the main code is only with Ruslana's word, after you show her the change and the sandbox test result.",
+  "parameters":{"type":"object","properties":{"code":{"type":"string","description":"self-contained Python code, print() what you want to see"},"timeout_seconds":{"type":"integer","description":"optional, max 60"}},"required":["code"]}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -250,6 +253,10 @@ def _run_inner(name: str, args: dict) -> str:
             from core.sheet_results import edit_sheet
             ok, msg = edit_sheet(str(args["tab"]), str(args["range_a1"]), args["values"])
             return msg if ok else f"Редагування не вдалося: {msg}"
+        if name == "run_in_sandbox":
+            from core.sandbox import run_in_sandbox
+            return run_in_sandbox(str(args.get("code", "")),
+                                  args.get("timeout_seconds"))
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))

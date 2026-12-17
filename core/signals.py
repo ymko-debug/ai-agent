@@ -61,3 +61,44 @@ def evict_stop_flag(session_id: str):
 def cleanup_session(session_id: str):
     """Evict the stop flag for a deleted session to prevent memory leak."""
     evict_stop_flag(session_id)
+
+
+# --- Live-conversation activity (background work yields to it) ---
+import time as _time
+
+_activity_lock = threading.Lock()
+_active_conversations = 0
+_last_conversation_at = 0.0
+
+
+def conversation_started(now=None):
+    global _active_conversations, _last_conversation_at
+    with _activity_lock:
+        _active_conversations += 1
+        _last_conversation_at = _time.time() if now is None else now
+
+
+def conversation_finished(now=None):
+    global _active_conversations, _last_conversation_at
+    with _activity_lock:
+        _active_conversations = max(0, _active_conversations - 1)
+        _last_conversation_at = _time.time() if now is None else now
+
+
+def conversation_busy(now=None, window_s=600):
+    """True while a conversation runs or ran <window_s ago (default
+    10 minutes). Background work checks this and quietly skips."""
+    with _activity_lock:
+        if _active_conversations > 0:
+            return True
+        last = _last_conversation_at
+    if not last:
+        return False
+    return ((_time.time() if now is None else now) - last) < window_s
+
+
+def reset_conversation_activity():
+    global _active_conversations, _last_conversation_at
+    with _activity_lock:
+        _active_conversations = 0
+        _last_conversation_at = 0.0

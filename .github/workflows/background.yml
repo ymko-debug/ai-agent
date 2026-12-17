@@ -1,0 +1,22 @@
+name: Daytime background review
+# One window a day: 13:17 UTC = 14:17 Vienna (winter) / 15:17 (summer).
+# The hour is only a window — the code checks whether new data appeared
+# since the last completed check; if not, nothing runs and no model is
+# called. No backup run: a missed window is fine, the marker does not
+# move and the same new data waits for the next window.
+on:
+  schedule:
+    - cron: "17 13 * * *"
+  workflow_dispatch:
+
+jobs:
+  background:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake agent and run background review
+        env:
+          SECRET: ${{ secrets.NIGHTLY_SECRET }}
+        run: |
+          curl -fsS -m 90 https://agent-tikq.onrender.com/health || true
+          sleep 10
+          curl -fsS -m 360 -X POST https://agent-tikq.onrender.com/background -H "x-nightly-secret: $SECRET"

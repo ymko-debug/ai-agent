@@ -19,7 +19,12 @@ logger = logging.getLogger(__name__)
 
 from core.run_log import record_run
 
-MAX_ROUNDS = 6
+# OpenAI Agents SDK default is 10 turns; their guidance for task
+# agents is 8-15. 6 was below that and real tasks (read sheet, check,
+# edit, re-read, report) hit it on 2026-12-17. 12 with a no-progress
+# stop below: identical consecutive tool rounds end the run early.
+MAX_ROUNDS = 12
+MAX_IDENTICAL_ROUNDS = 3
 
 _WRITE_TOOLS = {"record_screening_result", "record_ncav_candidate",
                 "edit_sheet", "move_ncav_block", "delete_memory",
@@ -69,12 +74,39 @@ def _run_lane(messages, lane, max_rounds, events, errors):
     import core.chat_tools as ct
     client = _client_for(lane)
     msgs = list(messages)
+    last_signature = None
+    identical_rounds = 0
+
+    def _repeat_stop(signature, names):
+        nonlocal last_signature, identical_rounds
+        if signature == last_signature:
+            identical_rounds += 1
+        else:
+            last_signature = signature
+            identical_rounds = 1
+        if identical_rounds < MAX_IDENTICAL_ROUNDS:
+            return None
+        done = ", ".join(e["name"] for e in events) or "жодного"
+        errors.append(f"ліміт повторів: {names} без прогресу")
+        return (f"Досягнуто ліміт повторів: той самий виклик ({names}) "
+                f"{MAX_IDENTICAL_ROUNDS} рази поспіль без прогресу, "
+                f"зупинився. Встиг виконати: {done}. "
+                "Скажи, що продовжити інакше.")
+
     for _ in range(max_rounds):
         resp = client.chat.completions.create(
             model=lane["model"], messages=msgs, tools=TOOLS,
             extra_body=_extra_body(lane["model"]))
         msg = resp.choices[0].message
         if msg.tool_calls:
+            signature = tuple(
+                (tc.function.name, tc.function.arguments or "{}")
+                for tc in msg.tool_calls)
+            stop = _repeat_stop(
+                signature,
+                ", ".join(tc.function.name for tc in msg.tool_calls))
+            if stop:
+                return stop
             msgs.append(msg.model_dump(exclude_none=True))
             for tc in msg.tool_calls:
                 try:
@@ -87,7 +119,12 @@ def _run_lane(messages, lane, max_rounds, events, errors):
                 msgs.append({"role": "tool", "tool_call_id": tc.id,
                              "content": result})
             continue
-        clean, executed = execute_text_tool_calls_detailed(msg.content or "")
+        raw = msg.content or ""
+        if "<tool_call>" in raw or "<toolcall>" in raw:
+            stop = _repeat_stop(("text", raw.strip()), "текстовий виклик")
+            if stop:
+                return stop
+        clean, executed = execute_text_tool_calls_detailed(raw)
         if executed:
             for name, args, result in executed:
                 events.append({"name": name, "args": args, "result": result})
