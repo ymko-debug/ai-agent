@@ -47,6 +47,7 @@ def _safe_entry(entry: dict) -> dict:
         "input": _short(entry.get("input", ""), INPUT_MAX),
         "model": str(entry.get("model", "")),
         "fallback": bool(entry.get("fallback")),
+        "route": str(entry.get("route", "")),
         "tools": tools,
         "errors": [_short(e, 200) for e in entry.get("errors") or []],
         "result": _short(entry.get("result", ""), RESULT_MAX),
@@ -101,6 +102,7 @@ def handle_run_log_command(prompt: str):
             e = recent[idx]
             lines = [f"Запуск №{idx + 1} · {e['ts']} · {e['channel']} · "
                      f"модель {e['model']}"
+                     + (f" · маршрут {e['route']}" if e.get("route") else "")
                      + (" (перехід на запасну)" if e.get("fallback") else ""),
                      f"Вхід: {e['input']}"]
             for t in e.get("tools") or []:
