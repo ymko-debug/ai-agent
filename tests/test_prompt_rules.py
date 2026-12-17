@@ -2,6 +2,7 @@
 from unittest.mock import patch
 
 import core.agent as agent_mod
+import core.prompt as prompt_mod
 
 
 def _prompt(rules):
@@ -13,8 +14,8 @@ def _prompt(rules):
     with patch("core.memory.format_core_memory_for_prompt", return_value=""), \
          patch("core.memory.format_memory_by_namespace",
                side_effect=fake_by_namespace), \
-         patch.object(agent_mod, "get_session_summary", return_value=""), \
-         patch.object(agent_mod, "build_actions_list", return_value="- none"):
+         patch.object(prompt_mod, "get_session_summary", return_value=""), \
+         patch.object(prompt_mod, "build_actions_list", return_value="- none"):
         return agent_mod.build_system_prompt("s1", current_query="привіт")
 
 

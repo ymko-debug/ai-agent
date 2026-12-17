@@ -258,7 +258,7 @@ class TestRC3_PlannerOutput:
         ]
 
         for poison in poison_responses:
-            with patch("core.agent.route_llm", return_value=(poison, "mock")):
+            with patch("core.planner.route_llm", return_value=(poison, "mock")):
                 result = _run_fast_planner("do something", "- web_search")
             assert result == "", (
                 f"Expected empty string for poison plan, got: {result!r}"
@@ -272,7 +272,7 @@ class TestRC3_PlannerOutput:
             "2. Use browse to navigate to the top result.\n"
             "3. Use run_skill to extract data."
         )
-        with patch("core.agent.route_llm", return_value=(good_plan, "mock")):
+        with patch("core.planner.route_llm", return_value=(good_plan, "mock")):
             result = _run_fast_planner("research X", "- web_search")
         assert result == good_plan, "Good plan must pass through unchanged"
 
@@ -609,7 +609,7 @@ class TestAuditLogRegressions:
         """
         from core.agent import _run_fast_planner
         bad_output = "I need more information to create a plan. Please tell me what \"do something\" entails."
-        with patch("core.agent.route_llm", return_value=(bad_output, "mock")):
+        with patch("core.planner.route_llm", return_value=(bad_output, "mock")):
             result = _run_fast_planner("do something", "- web_search")
         assert result == "", (
             f"PLAN_POISON should have discarded the clarification response, got: {result!r}"

@@ -73,13 +73,13 @@ class TestNemotronPerformance:
             mock_load.return_value = [] # Empty history
             
             with patch("core.memory.estimate_tokens", return_value=600): # > 500 tokens
-                with patch("core.agent._run_deep_planner") as mock_deep:
+                with patch("core.planner._run_deep_planner") as mock_deep:
                     _run_planner("simple task", "actions", session_id="test_session")
                     assert mock_deep.called, "Should trigger deep planner for > 500 tokens"
             
             mock_load.reset_mock()
             with patch("core.memory.estimate_tokens", return_value=100): # < 500 tokens
-                with patch("core.agent._run_deep_planner") as mock_deep:
+                with patch("core.planner._run_deep_planner") as mock_deep:
                     # Test complexity trigger
                     _run_planner("create a complex research plan", "actions", session_id="test_session")
                     assert mock_deep.called, "Should trigger deep planner for complex task even with low tokens"
