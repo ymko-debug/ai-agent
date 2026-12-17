@@ -1,0 +1,108 @@
+"""Runner: one conversation path, fallback with tools, honest stops."""
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from core.runner import run_conversation
+
+
+def _msg(content=None, tool_calls=None):
+    return SimpleNamespace(content=content, tool_calls=tool_calls,
+                           model_dump=lambda exclude_none=True:
+                           {"role": "assistant", "content": content or ""})
+
+
+def _client(*msgs):
+    client = MagicMock()
+    client.chat.completions.create.side_effect = [
+        SimpleNamespace(choices=[SimpleNamespace(message=m)]) for m in msgs]
+    return client
+
+
+def _tool_call(name="check_prices", args="{}"):
+    return SimpleNamespace(id="1", function=SimpleNamespace(name=name,
+                                                            arguments=args))
+
+
+LANES = [{"label": "GLM", "model": "glm", "base_url": "x", "api_key": "k"},
+         {"label": "Kimi", "model": "kimi", "base_url": "y", "api_key": "k"}]
+
+
+def test_empty_primary_falls_back_with_tools():
+    clients = {"glm": _client(_msg(content="EMPTY")),
+               "kimi": _client(_msg(content="Відповідь Kimi."))}
+    with patch("core.runner._client_for",
+               side_effect=lambda lane: clients[lane["model"]]), \
+         patch("core.runner.record_run"):
+        answer, provider = run_conversation(
+            [{"role": "user", "content": "привіт"}], lanes=LANES)
+    assert answer == "Відповідь Kimi."
+    assert provider == "Kimi"
+    # fallback lane also received tools
+    kwargs = clients["kimi"].chat.completions.create.call_args.kwargs
+    assert kwargs.get("tools")
+
+
+def test_both_models_fail_honest_answer_not_empty():
+    clients = {"glm": _client(_msg(content="")),
+               "kimi": _client(_msg(content="EMPTY"))}
+    with patch("core.runner._client_for",
+               side_effect=lambda lane: clients[lane["model"]]), \
+         patch("core.runner.record_run"):
+        answer, provider = run_conversation(
+            [{"role": "user", "content": "привіт"}], lanes=LANES)
+    assert answer.strip()
+    assert "не відповіли" in answer
+
+
+def test_step_limit_stops_and_reports_honestly():
+    looping = _client(*[_msg(tool_calls=[_tool_call()])] * 10)
+    with patch("core.runner._client_for", return_value=looping), \
+         patch("core.chat_tools._run", return_value="ціни ok"), \
+         patch("core.runner.record_run"):
+        answer, provider = run_conversation(
+            [{"role": "user", "content": "ціни"}], lanes=LANES[:1],
+            max_rounds=3)
+    assert "ліміт" in answer.lower()
+    assert "check_prices" in answer
+
+
+def test_text_tool_call_executed_once_markup_hidden():
+    text = ("Пишу.<tool_call>record_screening_result<arg_key>company</arg_key>"
+            "<arg_value>Airbnb</arg_value><arg_key>verdict</arg_key>"
+            "<arg_value>спостерігати</arg_value></tool_call>")
+    client = _client(_msg(content=text), _msg(content="Записано Airbnb."))
+    with patch("core.runner._client_for", return_value=client), \
+         patch("core.chat_tools._run",
+               return_value="Записано і перевірено") as run, \
+         patch("core.runner.record_run"):
+        answer, _ = run_conversation(
+            [{"role": "user", "content": "запиши"}], lanes=LANES[:1])
+    assert run.call_count == 1
+    assert "tool_call" not in answer
+
+
+def test_false_write_claim_rewritten_by_fact():
+    # Model claims success with no tool call at all.
+    client = _client(_msg(content="Готово, записала у таблицю."),
+                     _msg(content="Чесно: запису не було, інструмент не викликався."))
+    with patch("core.runner._client_for", return_value=client), \
+         patch("core.runner.record_run"):
+        answer, _ = run_conversation(
+            [{"role": "user", "content": "запиши Airbnb"}], lanes=LANES[:1])
+    assert "записала у таблицю" not in answer
+    assert "не було" in answer
+
+
+def test_run_is_logged_with_input_tools_and_result():
+    client = _client(_msg(tool_calls=[_tool_call()]),
+                     _msg(content="Готово."))
+    with patch("core.runner._client_for", return_value=client), \
+         patch("core.chat_tools._run", return_value="ціни ok"), \
+         patch("core.runner.record_run") as rec:
+        run_conversation([{"role": "user", "content": "ціни?"}],
+                         lanes=LANES[:1], channel="telegram")
+    (entry,) = rec.call_args.args
+    assert entry["channel"] == "telegram"
+    assert entry["input"] == "ціни?"
+    assert entry["tools"][0]["name"] == "check_prices"
+    assert entry["result"] == "Готово."

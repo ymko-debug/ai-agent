@@ -55,7 +55,7 @@ TOOLS = [
   "parameters":{"type":"object","properties":{"min_ratio":{"type":"number"}},"required":[]}}},
  {"type":"function","function":{"name":"record_ncav_candidate",
   "description":"Insert a net-net candidate block into its country section of the main NCAV tab (Аркуш1), creating the section if needed. Only for companies that passed screening: price/NCAV computed from official figures, not loss-making. Amounts in millions, same currency as price. Always fill business (what it does / how it earns, plain words) and conclusion.",
-  "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"shares_m":{"type":"number"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"source":{"type":"string"},"note":{"type":"string"},"business":{"type":"string"},"conclusion":{"type":"string"}},"required":["company","ticker","price","shares_m","current_assets_m","total_liabilities_m","source","business","conclusion"]}}},
+  "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"shares_m":{"type":"number"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"source":{"type":"string"},"price_date":{"type":"string","description":"date of the price, YYYY-MM-DD"},"note":{"type":"string"},"business":{"type":"string"},"conclusion":{"type":"string"}},"required":["company","ticker","price","shares_m","current_assets_m","total_liabilities_m","source","price_date","business","conclusion"]}}},
  {"type":"function","function":{"name":"move_ncav_block",
   "description":"Move an existing net-net block on the main NCAV tab (Аркуш1) into its country section (e.g. ЯПОНІЯ for .T tickers) and fix its labels. Use when Ruslana says a block stands in the wrong place. One company per call; verify by the tool result, it re-reads the tab.",
   "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"}},"required":["company"]}}},
@@ -211,11 +211,20 @@ def _run_inner(name: str, args: dict) -> str:
                 lines.append(str(picked) if picked else str(it)[:400])
             return "\n".join(lines)
         if name == "record_ncav_candidate":
+            # Guard (case 8): a number without source or price date
+            # never reaches the sheet.
+            if not str(args.get("source", "")).strip():
+                return ("Не записую: нема джерела цифр. Вкажи джерело "
+                        "(наприклад EDINET DB або SEC EDGAR) і повтори.")
+            if not str(args.get("price_date", "")).strip():
+                return ("Не записую: нема дати ціни. Вкажи price_date "
+                        "(YYYY-MM-DD) і повтори.")
             from core.sheet_results import append_ncav_block
             ok, msg = append_ncav_block(args["company"], args["ticker"], args["price"],
                 args["shares_m"], args["current_assets_m"], args["total_liabilities_m"],
                 args["source"], args.get("note",""),
-                args.get("business",""), args.get("conclusion",""))
+                args.get("business",""), args.get("conclusion",""),
+                price_date=str(args["price_date"]).strip())
             return f"Записано в основну net-net вкладку: {msg}" if ok else f"Запис не вдався: {msg}"
         if name == "move_ncav_block":
             from core.sheet_results import move_ncav_block
@@ -261,23 +270,51 @@ def _extra_body(model: str) -> dict:
 
 import re as _re
 _TEXT_CALL_RE = _re.compile(r"<tool_call>\s*([a-z_]+)\s*(.*?)</tool_call>", _re.DOTALL)
+_OLD_CALL_RE = _re.compile(r"<toolcall>\s*(\{.*?\})\s*</toolcall>", _re.DOTALL)
 _ARG_RE = _re.compile(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", _re.DOTALL)
 
-def execute_text_tool_calls(content: str):
-    """GLM sometimes prints tool calls as text instead of calling them.
-    Execute any such calls for real and strip the markup, so Ruslana
-    never sees raw calls and a write is never only intended.
-    Returns (clean_text, executed_names)."""
+def execute_text_tool_calls_detailed(content: str):
+    """Execute printed tool calls for real, strip markup.
+
+    Handles both printed formats: <tool_call>name<arg_key>.. and the old
+    <toolcall>{"tool": .., "input": {..}}</toolcall>. Invented tool
+    names are stripped, never executed. Returns
+    (clean_text, [(name, args, result), ...])."""
     executed = []
-    def _sub(m):
+    known = {t["function"]["name"] for t in TOOLS}
+    def _sub_new(m):
         name, body = m.group(1), m.group(2)
         args = {k.strip(): v.strip() for k, v in _ARG_RE.findall(body)}
-        if name in {t["function"]["name"] for t in TOOLS}:
-            _run(name, args)
-            executed.append(name)
+        if name in known:
+            executed.append((name, args, _run(name, args)))
         return ""
-    clean = _TEXT_CALL_RE.sub(_sub, content or "").strip()
+    def _sub_old(m):
+        try:
+            parsed = json.loads(m.group(1))
+            name = parsed.get("tool", "")
+            args = parsed.get("input", {}) or {}
+        except Exception:
+            return ""
+        if name in known:
+            executed.append((name, args, _run(name, args)))
+        return ""
+    clean = _TEXT_CALL_RE.sub(_sub_new, content or "")
+    clean = _OLD_CALL_RE.sub(_sub_old, clean).strip()
     return clean, executed
+
+def execute_text_tool_calls(content: str):
+    """Backward-compatible wrapper: (clean_text, executed_names)."""
+    clean, executed = execute_text_tool_calls_detailed(content)
+    return clean, [name for name, _, _ in executed]
+
+def _require_answer(text: str) -> str:
+    """An empty model reply is a failure, not an answer. Raising here
+    makes route_llm fall back to the next model instead of sending
+    Ruslana an empty message (seen 16 Dec: a literal EMPTY row)."""
+    clean = (text or "").strip()
+    if not clean or clean.upper() == "EMPTY":
+        raise ValueError("model returned an empty answer")
+    return clean
 
 def call_with_tools(messages, model: str) -> str:
     """OpenRouter chat with tool-calling loop (max 4 tool rounds)."""
@@ -299,7 +336,7 @@ def call_with_tools(messages, model: str) -> str:
                     f"Система виконала твої текстові виклики: {', '.join(executed)}. "
                     "Тепер дай фінальну відповідь простою мовою, тільки за фактом виконаного."})
                 continue
-            return clean
+            return _require_answer(clean)
         msgs.append(msg.model_dump(exclude_none=True))
         for tc in msg.tool_calls:
             try: args = json.loads(tc.function.arguments or "{}")
@@ -308,4 +345,4 @@ def call_with_tools(messages, model: str) -> str:
                          "content":_run(tc.function.name, args)})
     resp = client.chat.completions.create(
         model=model, messages=msgs, extra_body=_extra_body(model))
-    return (resp.choices[0].message.content or "").strip()
+    return _require_answer(resp.choices[0].message.content or "")

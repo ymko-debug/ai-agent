@@ -211,6 +211,7 @@ def route_llm(
     messages: Messages,
     task_type: str = "general",
     provider_override: Optional[str] = None,
+    channel: str = "web",
 ) -> Tuple[str, str]:
     """
     Routes to the right model based on task_type.
@@ -266,19 +267,11 @@ def route_llm(
                 except Exception as e:
                     logger.warning(f"Gemini Flash NVIDIA fallback failed: {e}")
 
-        # ── General chat: fast OpenRouter model primary, Kimi fallback ──────
-        if task_type == "general" and OPENROUTER_API_KEY:
-            try:
-                from core.chat_tools import call_with_tools
-                return (call_with_tools(scoped, OPENROUTER_MODEL_AGENTIC),
-                        f"OpenRouter/{OPENROUTER_MODEL_AGENTIC.split('/')[-1]}")
-            except Exception as e:
-                logger.warning(f"OpenRouter chat failed, falling back to Kimi: {e}")
-        if task_type == "general" and NVIDIA_API_KEY:
-            try:
-                return call_nvidia(scoped, task_type=task_type), "NVIDIA/Kimi"
-            except Exception as e:
-                logger.warning(f"NVIDIA Kimi chat failed: {e}")
+        # ── General chat: single runner path (GLM primary, Kimi
+        # fallback, both with tools; guards + run log inside) ─────────
+        if task_type == "general":
+            from core.runner import run_conversation
+            return run_conversation(scoped, channel=channel)
 
         # ── OpenRouter lane: all other task types ─────────────────────────────
         model = TASK_MODEL_MAP.get(task_type, OPENROUTER_MODEL_AGENTIC)

@@ -90,7 +90,7 @@ class TestRC1_PlannerTimeout:
 
         with patch("concurrent.futures.wait", side_effect=spy_wait), \
              patch.object(agent_mod, "_run_planner", return_value="1. step"), \
-             patch.object(agent_mod, "agentic_loop", return_value=("ok", "Mock")), \
+             patch.object(agent_mod, "route_llm", return_value=("ok", "Mock")), \
              patch.object(agent_mod, "build_system_prompt", return_value="sys"), \
              patch.object(agent_mod, "build_actions_list", return_value=""), \
              patch.object(agent_mod, "is_over_daily_limit", return_value=False), \
@@ -121,7 +121,7 @@ class TestRC1_PlannerTimeout:
 
         with patch("concurrent.futures.wait", side_effect=spy_wait), \
              patch.object(agent_mod, "_run_planner", return_value=""), \
-             patch.object(agent_mod, "agentic_loop", return_value=("ok", "Mock")), \
+             patch.object(agent_mod, "route_llm", return_value=("ok", "Mock")), \
              patch.object(agent_mod, "build_system_prompt", return_value="sys"), \
              patch.object(agent_mod, "build_actions_list", return_value=""), \
              patch.object(agent_mod, "is_over_daily_limit", return_value=False), \
@@ -284,12 +284,12 @@ class TestRC3_PlannerOutput:
         import core.agent as agent_mod
         captured_messages = []
 
-        def capture_loop(messages, system_prompt, provider_override, session_id,
-                         original_prompt="", is_complex=False):
+        def capture_loop(messages, task_type="general",
+                         provider_override=None, channel="web"):
             captured_messages.extend(messages)
             return ("answer", "Mock")
 
-        with patch.object(agent_mod, "agentic_loop", side_effect=capture_loop), \
+        with patch.object(agent_mod, "route_llm", side_effect=capture_loop), \
              patch.object(agent_mod, "_run_planner",
                           return_value="1. web_search\n2. browse"), \
              patch.object(agent_mod, "build_system_prompt", return_value="sys"), \
@@ -308,7 +308,7 @@ class TestRC3_PlannerOutput:
             )
 
         user_msgs = [m for m in captured_messages if m.get("role") == "user"]
-        assert user_msgs, "No user message found in captured agentic_loop call"
+        assert user_msgs, "No user message found in captured route_llm call"
         last_user_content = user_msgs[-1]["content"]
 
         # Plan must appear BEFORE the original prompt
@@ -326,12 +326,12 @@ class TestRC3_PlannerOutput:
         import core.agent as agent_mod
         captured_messages = []
 
-        def capture_loop(messages, system_prompt, provider_override, session_id,
-                         original_prompt="", is_complex=False):
+        def capture_loop(messages, task_type="general",
+                         provider_override=None, channel="web"):
             captured_messages.extend(messages)
             return ("answer", "Mock")
 
-        with patch.object(agent_mod, "agentic_loop", side_effect=capture_loop), \
+        with patch.object(agent_mod, "route_llm", side_effect=capture_loop), \
              patch.object(agent_mod, "_run_planner", return_value=""), \
              patch.object(agent_mod, "build_system_prompt", return_value="sys"), \
              patch.object(agent_mod, "build_actions_list", return_value=""), \

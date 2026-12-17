@@ -246,7 +246,7 @@ def _ensure_section(sheet_id, token, gid, rows, section):
 
 def append_ncav_block(company, ticker, price, shares_m, current_assets_m,
                       total_liabilities_m, source, note="",
-                      business="", conclusion=""):
+                      business="", conclusion="", price_date=""):
     """Insert a net-net block into its country section (creating the
     section before the legend when needed), verify by re-reading.
     Never values:append at A1 — Sheets puts that after the intro rows,
@@ -265,7 +265,7 @@ def append_ncav_block(company, ticker, price, shares_m, current_assets_m,
                  ["Ціна / NCAV", f"{ratio:.3f}" if ratio else "нема даних", verdict]]
         if business:
             block.append(["Чим займається / як заробляє", business])
-        block += [["Дата ціни", date.today().isoformat()],
+        block += [["Дата ціни", price_date or date.today().isoformat()],
                   ["Ціна акції", str(price)],
                   ["Акцій, млн", str(shares_m)],
                   ["Оборотні активи, млн", str(current_assets_m)],

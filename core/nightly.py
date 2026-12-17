@@ -84,19 +84,18 @@ def _improvement_section() -> str:
 def _netnet_section() -> str:
     """Night net-net search: screener candidates, verify live, record new."""
     try:
-        from core.chat_tools import call_with_tools
-        from core.config import OPENROUTER_MODEL_AGENTIC as CHAT_MODEL
-        answer = call_with_tools([
+        from core.runner import run_conversation
+        answer, _provider = run_conversation([
             {"role": "system", "content":
              "Ти агент Руслани, нічна робота. Виконай net-net пошук: "
              "1) screen_companies min_ratio=1.0; "
              "2) read_screening_sheet, відкинь тих, хто вже є у вкладці; "
              "3) по кожному новому (макс 10) company_financials, перерахуй ціна/NCAV за живою ціною; "
-             "4) запиши record_screening_result тільки тих, у кого ціна/NCAV <= 1, вердикт тільки спостерігати, з джерелом; "
+             "4) запиши record_screening_result тільки тих, у кого ціна/NCAV <= 1, вердикт тільки спостерігати, з джерелом і датою ціни; "
              "5) звітуй коротко українською: перевірив стільки, нових записав стільки, імена. "
              "Якщо нових нема, так і скажи одним рядком."},
             {"role": "user", "content": "Нічний net-net пошук."},
-        ], CHAT_MODEL)
+        ], channel="nightly")
         return "🔎 Net-net пошук:\n" + answer.strip()
     except Exception:
         logger.exception("nightly netnet failed")

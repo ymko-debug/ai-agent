@@ -876,6 +876,10 @@ def process_user_message(
         return {"answer": f"Daily call limit ({DAILY_CALL_LIMIT}) reached. Resets at midnight.",
                 "provider": "Blocked", "search_label": "⛔ limit"}
 
+    from core.run_log import handle_run_log_command
+    _rlog = handle_run_log_command(prompt)
+    if _rlog is not None:
+        return _rlog
     from core.tool_log import handle_tool_log_command
     _tlog = handle_tool_log_command(prompt)
     if _tlog is not None:
@@ -1070,27 +1074,23 @@ def process_user_message(
         total  -= len(removed["content"])
 
     if plan_result and not is_stopped(session_id):
-        # Inject plan as assistant context — prevents stalling and forces execution
-        api_messages.append({"role": "user", "content": prompt + (search_context or "")})
-        api_messages.append({
-            "role": "assistant", 
-            "content": f"Execution plan:\n{plan_result}\n\nExecuting now..."
-        })
+        user_content = (f"[Task plan — follow these steps]\n{plan_result}"
+                        f"\n[End of plan]\n\nUSER REQUEST:\n"
+                        + prompt + (search_context or ""))
     else:
-        # Standard flow: minimal context for non-complex tasks
         user_content = prompt + (search_context or "")
-        api_messages.append({"role": "user", "content": user_content})
+    api_messages.append({"role": "user", "content": user_content})
 
-    # Agentic loop — Lever 3: complex tasks get more rounds
-    is_complex = _is_complex_task(prompt)
-    answer, provider = agentic_loop(
-        messages          = api_messages,
-        system_prompt     = system_prompt,
-        provider_override = provider_override,
-        session_id        = session_id,
-        original_prompt   = prompt,
-        is_complex        = is_complex,
-    )
+    # Single runner path (core/runner.py via route_llm): GLM primary,
+    # Kimi fallback with tools, guards, run log. The old agentic_loop
+    # text-toolcall cycle no longer serves the conversation.
+    channel = ("telegram" if session_id.startswith("tg_")
+               else "whatsapp" if session_id.startswith("wa_") else "web")
+    override = None if provider_override in (None, "Auto (Default)",
+                                              "Auto Default") else provider_override
+    answer, provider = route_llm(
+        [{"role": "system", "content": system_prompt}] + api_messages,
+        task_type="general", provider_override=override, channel=channel)
 
     log_call(provider)
     # Fire-and-forget: extract core facts in background so the answer
