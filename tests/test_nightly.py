@@ -1,7 +1,7 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from unittest.mock import patch
 
-from core.nightly import _recently_completed, run_nightly
+from core.nightly import _already_completed_today, _mark_completed, run_nightly
 
 SECTIONS = ("_price_section", "_memory_section", "_corrections_section",
             "_netnet_section", "_improvement_section")
@@ -11,12 +11,16 @@ def _quiet_sections():
     return [patch(f"core.nightly.{name}", return_value="") for name in SECTIONS]
 
 
+def _marker(value):
+    return [{"key": "last_completed", "value": value}]
+
+
 def test_nightly_quiet():
     patches = _quiet_sections()
     for p in patches:
         p.start()
     try:
-        with patch("core.nightly._recently_completed", return_value=False), \
+        with patch("core.nightly._already_completed_today", return_value=False), \
              patch("core.nightly._mark_completed") as mark:
             r = run_nightly()
     finally:
@@ -27,8 +31,8 @@ def test_nightly_quiet():
     mark.assert_called_once()
 
 
-def test_backup_run_skipped_after_recent_completion():
-    with patch("core.nightly._recently_completed", return_value=True), \
+def test_backup_run_skipped_after_completion_today():
+    with patch("core.nightly._already_completed_today", return_value=True), \
          patch("core.nightly._price_section") as price:
         r = run_nightly()
     assert r["skipped"] is True
@@ -36,20 +40,53 @@ def test_backup_run_skipped_after_recent_completion():
     price.assert_not_called()
 
 
-def test_recently_completed_window():
+def test_one_report_per_vienna_date_despite_github_delay():
+    # 18 Dec 2026: first run completed 03:19 Vienna, backup fired 06:29
+    # Vienna — over 3 hours later, so the old window let both through.
+    backup = datetime(2026, 12, 18, 5, 29, tzinfo=timezone.utc)  # 06:29 Vienna
+    with patch("core.db.get_core_memory", return_value=_marker("2026-12-18")):
+        assert _already_completed_today(backup) is True
+    # Next night the marker is yesterday's date: the run goes ahead.
+    next_night = datetime(2026, 12, 18, 23, 17, tzinfo=timezone.utc)  # 19 Dec 00:17 Vienna
+    with patch("core.db.get_core_memory", return_value=_marker("2026-12-18")):
+        assert _already_completed_today(next_night) is False
+
+
+def test_no_marker_backup_runs():
+    # First run failed / never sent: no marker, backup must still run.
     now = datetime(2026, 12, 18, 0, 17, tzinfo=timezone.utc)
-    fresh = [{"key": "last_completed",
-              "value": (now - timedelta(hours=1)).isoformat()}]
-    stale = [{"key": "last_completed",
-              "value": (now - timedelta(hours=23)).isoformat()}]
-    with patch("core.db.get_core_memory", return_value=fresh):
-        assert _recently_completed(now) is True
-    with patch("core.db.get_core_memory", return_value=stale):
-        assert _recently_completed(now) is False
     with patch("core.db.get_core_memory", return_value=[]):
-        assert _recently_completed(now) is False
+        assert _already_completed_today(now) is False
+
+
+def test_legacy_timestamp_marker_read_in_vienna_time():
+    # Markers written before this change hold a UTC timestamp.
+    backup = datetime(2026, 12, 18, 5, 29, tzinfo=timezone.utc)  # 06:29 Vienna
+    same_day = _marker("2026-12-18T02:19:00+00:00")   # 03:19 Vienna, 18 Dec
+    prev_day = _marker("2026-12-17T02:19:00+00:00")   # 03:19 Vienna, 17 Dec
+    with patch("core.db.get_core_memory", return_value=same_day):
+        assert _already_completed_today(backup) is True
+    with patch("core.db.get_core_memory", return_value=prev_day):
+        assert _already_completed_today(backup) is False
+
+
+def test_vienna_midnight_boundary():
+    # 23:30 UTC is already the next Vienna date in winter (UTC+1).
+    late_utc = datetime(2026, 12, 18, 23, 30, tzinfo=timezone.utc)  # 19 Dec 00:30 Vienna
+    with patch("core.db.get_core_memory", return_value=_marker("2026-12-19")):
+        assert _already_completed_today(late_utc) is True
+    with patch("core.db.get_core_memory", return_value=_marker("2026-12-18")):
+        assert _already_completed_today(late_utc) is False
+
+
+def test_mark_completed_writes_vienna_date():
+    late_utc = datetime(2026, 12, 18, 23, 30, tzinfo=timezone.utc)  # 19 Dec Vienna
+    with patch("core.db.update_core_memory") as update:
+        _mark_completed(late_utc)
+    update.assert_called_once_with("nightly", "last_completed", "2026-12-19",
+                                   source="nightly", confidence=1.0)
 
 
 def test_marker_unreadable_runs_anyway():
     with patch("core.db.get_core_memory", side_effect=RuntimeError("db down")):
-        assert _recently_completed() is False
+        assert _already_completed_today() is False

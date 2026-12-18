@@ -8,38 +8,60 @@ Result goes to Ruslana in Telegram. Silent price section if no crossings.
 """
 from __future__ import annotations
 import logging, os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 logger = logging.getLogger(__name__)
 
 # Two GitHub crons fire nightly (00:17 Vienna + 01:17 backup in case the
-# first is skipped). The backup must not repeat a completed run: skip if
-# the last completion is younger than this window. A manual daytime run
-# still works. If the marker cannot be read, run anyway — a duplicate
-# report is better than silence.
-SKIP_WINDOW = timedelta(hours=3)
+# first is skipped), but GitHub delays them by hours — on 18 Dec 2026 the
+# runs landed 03:15 and 06:29 Vienna, over 3 hours apart, so a time window
+# let both reports through. Guard by calendar date instead: one nightly
+# report per Vienna date. The marker holds the Vienna date of the last
+# completed run; if it is today, the backup is skipped however late it
+# fires. No marker (first run failed or never sent) — the backup runs as
+# before. If the marker cannot be read, run anyway — a duplicate report
+# is better than silence.
+_VIENNA = ZoneInfo("Europe/Vienna")
 _MARKER_NAMESPACE = "nightly"
 _MARKER_KEY = "last_completed"
 
-def _recently_completed(now: datetime | None = None) -> bool:
+def _vienna_date(now: datetime | None = None) -> date:
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(_VIENNA).date()
+
+def _marker_date(value: str) -> date:
+    # New markers are a plain Vienna date; older ones are a timestamp,
+    # read in Vienna time so the transition night still guards correctly.
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        done = datetime.fromisoformat(value)
+        if done.tzinfo is None:
+            done = done.replace(tzinfo=timezone.utc)
+        return done.astimezone(_VIENNA).date()
+
+def _already_completed_today(now: datetime | None = None) -> bool:
     try:
         from core.db import get_core_memory
         rows = get_core_memory(_MARKER_NAMESPACE)
         for row in rows:
             if row.get("key") == _MARKER_KEY:
-                done = datetime.fromisoformat(row["value"])
-                if done.tzinfo is None:
-                    done = done.replace(tzinfo=timezone.utc)
-                return (now or datetime.now(timezone.utc)) - done < SKIP_WINDOW
+                return _marker_date(row["value"]) == _vienna_date(now)
         return False
     except Exception:
         logger.exception("nightly completion marker unreadable; running anyway")
         return False
 
+# Old name, kept so nothing importing it breaks.
+_recently_completed = _already_completed_today
+
 def _mark_completed(now: datetime | None = None) -> None:
     try:
         from core.db import update_core_memory
         update_core_memory(_MARKER_NAMESPACE, _MARKER_KEY,
-                           (now or datetime.now(timezone.utc)).isoformat(),
+                           _vienna_date(now).isoformat(),
                            source="nightly", confidence=1.0)
     except Exception:
         logger.exception("nightly completion marker write failed")
@@ -136,9 +158,9 @@ def _netnet_section() -> str:
         return "🔎 Net-net пошук цієї ночі не вдався."
 
 def run_nightly() -> dict:
-    if _recently_completed():
-        logger.info("nightly already completed within %s; backup run skipped",
-                    SKIP_WINDOW)
+    if _already_completed_today():
+        logger.info("nightly already completed today (Vienna date); "
+                    "backup run skipped")
         return {"sent": False, "skipped": True,
                 "text": "Нічна робота вже виконана; запасний запуск пропущено."}
     sections = [s for s in (_price_section(), _memory_section(),
