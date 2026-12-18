@@ -6,6 +6,7 @@ model now passes a file NAME from a fixed allowlist; IDs stay in code /
 env, anything else (including a raw ID) is refused before any HTTP.
 All HTTP and Google credentials are mocked -- no live calls.
 """
+import re
 import sys
 import types
 from unittest.mock import patch
@@ -27,11 +28,14 @@ class _Resp:
 
 
 class _FakeClient:
-    """Captures calls; PUT stores values, GET echoes them back (the
-    re-read), unless get_values overrides what the re-read returns."""
+    """Captures calls and simulates a grid: PUT writes at the range in
+    the URL, GET returns the requested range cut from the grid (so the
+    whole-tab re-read sees the edit in place), unless get_values
+    overrides what every GET returns."""
     calls = []
     stored = None
     get_values = None
+    grid = {}
 
     def __init__(self, *a, **kw):
         pass
@@ -42,16 +46,45 @@ class _FakeClient:
     def __exit__(self, *a):
         return False
 
+    @staticmethod
+    def _range_of(url):
+        rng = unquote(url).split("/values/")[-1].split("?")[0]
+        rng = rng.split("!", 1)[-1]
+        m = re.match(r"^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$", rng)
+        col = lambda s: __import__("functools").reduce(
+            lambda n, ch: n * 26 + ord(ch) - 64, s, 0)
+        c1, r1 = col(m.group(1)), int(m.group(2))
+        c2 = col(m.group(3)) if m.group(3) else c1
+        r2 = int(m.group(4)) if m.group(4) else r1
+        return c1, r1, c2, r2
+
     def put(self, url, headers=None, json=None):
         type(self).calls.append(("PUT", url, json))
         type(self).stored = (json or {}).get("values")
+        c1, r1, _, _ = self._range_of(url)
+        for i, row in enumerate(type(self).stored or []):
+            for j, cell in enumerate(row):
+                type(self).grid[(r1 + i, c1 + j)] = cell
         return _Resp(200)
 
     def get(self, url, headers=None):
         type(self).calls.append(("GET", url, None))
-        values = type(self).get_values
-        if values is None:
-            values = type(self).stored or [["Дата", "Компанія"]]
+        if type(self).get_values is not None:
+            return _Resp(200, type(self).get_values)
+        # Header row exists before any write and survives it, like a
+        # real tab; without this the before/after whole-tab reads
+        # would differ outside the edited range.
+        grid = {(1, 1): "Дата", (1, 2): "Компанія"}
+        grid.update(type(self).grid)
+        c1, r1, c2, r2 = self._range_of(url)
+        last_row = max(r for r, _ in grid)
+        values = []
+        for r in range(r1, min(r2, last_row) + 1):
+            row = [grid.get((r, c), "")
+                   for c in range(c1, c2 + 1)]
+            while row and row[-1] == "":
+                row.pop()
+            values.append(row)
         return _Resp(200, values)
 
 
@@ -81,6 +114,7 @@ def _run_mocked(fn, monkeypatch):
     _FakeClient.calls = []
     _FakeClient.stored = None
     _FakeClient.get_values = None
+    _FakeClient.grid = {}
     monkeypatch.delenv("BUFFETT_SHEET_ID", raising=False)
     monkeypatch.delenv("PAPER_PORTFOLIO_SHEET_ID", raising=False)
     with patch.dict(sys.modules, _fake_google_modules()), \
@@ -133,9 +167,12 @@ def test_edit_paper_portfolio_by_name(monkeypatch):
     assert ok, msg
     assert "паперовий портфель" in msg and "перечитано" in msg
     urls = [unquote(u) for _, u, _ in _FakeClient.calls]
-    assert [m for m, _, _ in _FakeClient.calls] == ["PUT", "GET"]
+    # Whole tab read before AND after the write, not just the range.
+    assert [m for m, _, _ in _FakeClient.calls] == ["GET", "PUT", "GET"]
     assert all(f"/spreadsheets/{sr.PAPER_SHEET_ID}/" in u for u in urls)
-    assert "Аркуш1!L1:P1" in urls[0]
+    assert "Аркуш1!A1:Z200" in urls[0]
+    assert "Аркуш1!L1:P1" in urls[1]
+    assert "Аркуш1!A1:Z200" in urls[2]
 
 
 def test_edit_without_file_is_main_as_before(monkeypatch):

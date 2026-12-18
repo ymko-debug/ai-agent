@@ -2,8 +2,12 @@
 
 Writes go through bounded tools only: appends to "Відсів агента", NCAV
 blocks on the main tab, and edit_sheet for one small explicit range
-(validated, no formulas, verified cell by cell on re-read). edit_sheet
-and read_rows take an optional file NAME from a fixed allowlist (main
+(validated, no formulas, verified on a re-read of the WHOLE tab: the
+edited range cell by cell and everything outside it unchanged).
+read_rows shows every row with its real sheet row number, empty rows
+included, so the model never guesses row order (18 Dec 2026: without
+numbers it hallucinated duplicates that were not in the tab).
+edit_sheet and read_rows take an optional file NAME from a fixed allowlist (main
 sheet by default, paper portfolio); the model never passes a raw
 spreadsheet ID, so a mistake cannot reach any other file. Same service
 account env GOOGLE_SERVICE_ACCOUNT_JSON, shared as Editor on each
@@ -113,13 +117,29 @@ def append_rows(rows: list[list[str]]) -> tuple[bool, str]:
         return False, str(exc)[:200]
     return True, f"записано {len(rows)} рядків у вкладку «{RESULTS_TAB}»"
 
+def _numbered_rows(values) -> str:
+    """Tab values as text, every line prefixed with its sheet row
+    number («рядок 15: …»). Empty rows are shown as «(порожній)»
+    instead of a blank line, so counting lines can never shift the
+    numbers of the rows below them."""
+    lines = []
+    for i, row in enumerate(values, start=1):
+        text = " | ".join(str(x) for x in row)
+        if text.strip(" |"):
+            lines.append(f"рядок {i}: {text}")
+        else:
+            lines.append(f"рядок {i}: (порожній)")
+    return "\n".join(lines)
+
+
 def read_rows(file=None, tab=None) -> tuple[bool, str]:
     """Read rows of a tab in an allowlisted file.
 
     Defaults keep the old behaviour exactly: main file, RESULTS_TAB,
     A1:I200. file="паперовий портфель" reads that file's «Аркуш1» wider
     (A1:Z200) so the journal columns past I are visible for verifying
-    edits; an explicit tab is read wide too. Returns (ok, text table
+    edits; an explicit tab is read wide too. Every line carries its
+    real sheet row number. Returns (ok, text table
     or honest error); a file outside the allowlist is refused."""
     name, sheet_id, error = resolve_sheet_file(file)
     if error:
@@ -151,8 +171,7 @@ def read_rows(file=None, tab=None) -> tuple[bool, str]:
         values = r.json().get("values", [])
         if not values:
             return True, "Вкладка порожня."
-        lines = [" | ".join(str(x) for x in row) for row in values]
-        return True, "\n".join(lines)
+        return True, _numbered_rows(values)
     except Exception as e:
         logger.warning("sheet read failed: %s", e)
         return False, str(e)[:200]
@@ -480,14 +499,61 @@ def _values_match(want, got) -> bool:
     return True
 
 
+def _col_letters(n: int) -> str:
+    letters = ""
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def _parse_edit_range(range_a1):
+    """(c1, r1, c2, r2) 1-based for a validated explicit range."""
+    m = _A1_RANGE_RE.match(str(range_a1).strip().upper())
+    if not m:
+        return None
+    c1, r1 = _col_number(m.group(1)), int(m.group(2))
+    c2, r2 = (_col_number(m.group(3)), int(m.group(4))) if m.group(3) else (c1, r1)
+    return c1, r1, c2, r2
+
+
+def _extract_range(values, c1, r1, c2, r2):
+    """The edited block cut out of a whole-tab read."""
+    return [list(row[c1 - 1:c2]) for row in values[r1 - 1:r2]]
+
+
+def _outside_diff(before, after, c1, r1, c2, r2):
+    """First row number whose cells OUTSIDE the edited range changed
+    between the before/after whole-tab reads, or None. Trailing empty
+    cells the API trims compare equal to missing ones."""
+    def cell(values, r, c):
+        if r - 1 < len(values) and c - 1 < len(values[r - 1]):
+            return str(values[r - 1][c - 1]).strip()
+        return ""
+    rows = max(len(before), len(after))
+    cols = max([len(r) for r in before + after] + [c2])
+    for r in range(1, rows + 1):
+        for c in range(1, cols + 1):
+            if r1 <= r <= r2 and c1 <= c <= c2:
+                continue
+            if cell(before, r, c) != cell(after, r, c):
+                return r
+    return None
+
+
 def edit_sheet(tab, range_a1, values, file=None):
-    """Write values into a small explicit range, verify by re-reading.
+    """Write values into a small explicit range, verify the whole tab.
 
     file is an allowlisted NAME (see resolve_sheet_file); no file means
     the main sheet, as before. All existing bounds stay: explicit range
-    matching the values' shape, at most 200 cells, no formulas. Success
-    is reported only when the re-read range matches what was sent; a
-    failed or mismatching re-read is reported honestly as unconfirmed.
+    matching the values' shape, at most 200 cells, no formulas. The
+    WHOLE tab is read before and after the write (A1:Z200, wider or
+    taller when the range itself reaches past that): success needs the
+    edited range to match cell by cell AND everything outside it to be
+    unchanged, and the result shows the whole tab with row numbers, so
+    a stale row outside the range is visible instead of hidden behind
+    a range-only check (18 Dec 2026). A failed or mismatching re-read
+    is reported honestly as unconfirmed.
     """
     error = _validate_edit(tab, range_a1, values)
     if error:
@@ -507,27 +573,54 @@ def edit_sheet(tab, range_a1, values, file=None):
         creds.refresh(Request())
         from urllib.parse import quote
         rng = quote(f"{tab}!{range_a1}", safe="")
-        url = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
-               f"/values/{rng}?valueInputOption=USER_ENTERED")
+        base = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
+                f"/values/")
+        c1, r1, c2, r2 = _parse_edit_range(range_a1)
+        full_a1 = f"A1:{_col_letters(max(26, c2))}{max(200, r2)}"
+        full_url = base + quote(f"{tab}!{full_a1}", safe="")
         proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
         with httpx.Client(timeout=20, proxy=proxy) as c:
-            r = c.put(url, headers={"Authorization": f"Bearer {creds.token}"},
+            headers = {"Authorization": f"Bearer {creds.token}"}
+            r0 = c.get(full_url, headers=headers)
+            if r0.status_code != 200:
+                return False, (f"не пишу: ціла вкладка {tab} у файлі «{name}» "
+                               f"не прочиталася перед записом "
+                               f"(Sheets API {r0.status_code}). "
+                               "Скажи Руслані чесно.")
+            before = r0.json().get("values", [])
+            r = c.put(base + rng + "?valueInputOption=USER_ENTERED",
+                      headers=headers,
                       json={"values": values})
             if r.status_code != 200:
                 return False, f"Sheets API {r.status_code}: {r.text[:200]}"
-            r2 = c.get(url.split("?")[0],
-                       headers={"Authorization": f"Bearer {creds.token}"})
-        if r2.status_code != 200:
+            r_after = c.get(full_url, headers=headers)
+        if r_after.status_code != 200:
             return False, (f"запис у файл «{name}», {tab}!{range_a1} НЕ підтвердився: "
-                           f"перечитання дало Sheets API {r2.status_code}. "
+                           f"перечитання цілої вкладки дало Sheets API "
+                           f"{r_after.status_code}. "
                            "Скажи Руслані чесно.")
-        got = r2.json().get("values", [])
-        if not _values_match(values, got):
+        after = r_after.json().get("values", [])
+        if not _values_match(values, _extract_range(after, c1, r1, c2, r2)):
             return False, (f"запис у файл «{name}», {tab}!{range_a1} НЕ підтвердився: "
-                           "перечитані значення не збігаються з надісланими. "
+                           "у перечитаній цілій вкладці значення діапазону "
+                           "не збігаються з надісланими. "
                            "Скажи Руслані чесно.")
-        return True, (f"записано {len(values)} рядків у файл «{name}», {tab}!{range_a1}, "
-                      "перечитано і звірено по клітинках")
+        diff_row = _outside_diff(before, after, c1, r1, c2, r2)
+        if diff_row is not None:
+            return False, (f"запис у файл «{name}», {tab}!{range_a1} НЕ підтвердився "
+                           f"чисто: поза діапазоном змінився рядок {diff_row} "
+                           "цілої вкладки. Скажи Руслані чесно.")
+        last = max([i for i, row in enumerate(after, start=1)
+                    if any(str(x).strip() for x in row)] + [0])
+        shown = _numbered_rows(after[:80])
+        if len(after) > 80:
+            shown += (f"\n... ще {len(after) - 80} рядків, "
+                      "читай read_screening_sheet")
+        return True, (f"записано {len(values)} рядків у файл «{name}», "
+                      f"{tab}!{range_a1}, перечитано ЦІЛУ вкладку "
+                      f"({tab}!{full_a1}), звірено по клітинках, поза "
+                      f"діапазоном без змін, останній непорожній рядок "
+                      f"{last}.\nЦіла вкладка після запису:\n{shown}")
     except Exception as e:
         logger.warning("sheet edit failed: %s", e)
         return False, str(e)[:200]

@@ -78,6 +78,11 @@ def _collect() -> dict:
         raise RuntimeError(f"вкладка не читається: {sheet_text}")
     sheet_rows = []
     for line in (sheet_text or "").splitlines()[1:]:  # skip header
+        # read_rows prefixes every line with its sheet row number
+        # («рядок 15: …»); strip it so cells stay where they were.
+        line = re.sub(r"^рядок \d+: ", "", line)
+        if line == "(порожній)":
+            continue
         cells = [c.strip() for c in line.split(" | ")]
         if any(cells):
             sheet_rows.append((cells + [""] * 9)[:9])
