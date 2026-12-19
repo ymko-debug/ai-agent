@@ -29,6 +29,9 @@ TOOLS = [
  {"type":"function","function":{"name":"company_financials",
   "description":"Balance sheet for NCAV: current assets, total liabilities, shares, price, NCAV per share. Japan tickers like 2193.T via EDINET DB, US tickers via SEC EDGAR. Use this instead of web search for financial numbers.",
   "parameters":{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}}},
+ {"type":"function","function":{"name":"price_history",
+  "description":"Price history and dividends for ONE ticker WITH exchange suffix (e.g. LULU, 2193.T, 1999.F for SAITA Fukuoka, 5979.N Nagoya): last close with date, min/max over 1y and 2y with dates, dividends (date, amount per share; empty list means none paid), splits, trading days, source and request time. Yahoo Finance chart range=2y; closes are split-adjusted by Yahoo. Use when Ruslana asks how a price moved over a year/two, its range, or dividend history. No data is an explicit error, never zeros; stale last close carries a warning, repeat it.",
+  "parameters":{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}}},
  {"type":"function","function":{"name":"list_memory",
   "description":"Show what is stored in your memory, grouped by shelf (user/agent/task/research/corrections). Use when Ruslana asks what you remember or to show memory.",
   "parameters":{"type":"object","properties":{}}}},
@@ -122,6 +125,9 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "company_financials":
             from core.financials import company_financials
             return company_financials(str(args.get("symbol", "")))
+        if name == "price_history":
+            from core.price_history import price_history
+            return price_history(str(args.get("symbol", "")))
         if name == "list_memory":
             from core.db import get_core_memory
             rows = get_core_memory()
