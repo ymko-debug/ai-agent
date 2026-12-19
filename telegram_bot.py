@@ -263,6 +263,7 @@ def process_voice_and_reply(chat_id: int, user_id: int, file_id: str) -> None:
 COMMANDS = {
     "/prices": "Перевір ціни, хто нижче межі купівлі?",
     "/journal": "журнал поправок",
+    "/improve": None,  # handled in code, NVIDIA only on this press
     "/help": None,
 }
 HELP_TEXT = ("Що я вмію:\n"
@@ -271,7 +272,23 @@ HELP_TEXT = ("Що я вмію:\n"
              "• відсів: Назва (ТІКЕР) — первинний аналіз, результат у вкладку\n"
              "• поправка: <правило> — записати правило\n"
              "• /journal — журнал поправок\n"
+             "• /improve — що можна вдосконалити (перевірка тільки "
+             "на натискання)\n"
              "• Надішли PDF файлом — прочитаю і підсумую")
+
+
+def process_improve_and_reply(chat_id: int) -> None:
+    """«/improve» — improvement review only when Ruslana presses it.
+    No daily schedule; NVIDIA is called only here."""
+    try:
+        from core.background import run_background
+        result = run_background(trigger="improve")
+        text = result.get("text") or "Перевірку відкладено."
+    except Exception:
+        logger.exception("/improve failed")
+        text = ("Перевірка не вдалася, нічого не змінилося. "
+                "Спробуй /improve ще раз пізніше.")
+    send_message(chat_id, text)
 
 
 def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:
@@ -304,9 +321,11 @@ def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:
             parsed["caption"],
             doc.get("mime_type", ""),
         )
-    elif parsed["text"].strip().split()[0].lower() in COMMANDS if parsed["text"].strip() else False:
-        cmd = parsed["text"].strip().split()[0].lower()
-        if cmd == "/help":
+    elif parsed["text"].strip().split()[0].lower().split("@")[0] in COMMANDS if parsed["text"].strip() else False:
+        cmd = parsed["text"].strip().split()[0].lower().split("@")[0]
+        if cmd == "/improve":
+            background_tasks.add_task(process_improve_and_reply, chat_id)
+        elif cmd == "/help":
             background_tasks.add_task(send_message, chat_id, HELP_TEXT)
         else:
             background_tasks.add_task(

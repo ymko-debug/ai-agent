@@ -1,12 +1,9 @@
-name: Daytime background review
-# One window a day: 13:17 UTC = 14:17 Vienna (winter) / 15:17 (summer).
-# The hour is only a window — the code checks whether new data appeared
-# since the last completed check; if not, nothing runs and no model is
-# called. No backup run: a missed window is fine, the marker does not
-# move and the same new data waits for the next window.
+name: Background review (manual only)
+# Daily schedule OFF since 19.12.2026 at Ruslana's word: she does not
+# want a report every day. The improvement review runs only when she
+# presses /improve in Telegram. This workflow stays for a manual
+# dispatch test; it never fires on its own.
 on:
-  schedule:
-    - cron: "17 13 * * *"
   workflow_dispatch:
 
 jobs:

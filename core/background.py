@@ -1,10 +1,12 @@
-"""Daytime background review on the free NVIDIA model.
+"""Improvement review on demand (/improve), free NVIDIA model.
 
 Chain in code (Anthropic pattern: defined task = code workflow with
 gates, model only where judgment is needed):
 
-0. Window: GitHub Actions wakes the server once a day (~14:17 Vienna).
-   The hour is only a window; work is tied to the fact of new data.
+0. Trigger: Ruslana presses /improve in Telegram (19.12.2026: the
+   daily schedule is off, she does not want a report every day).
+   NVIDIA is called only on that press, never on a schedule.
+   The /background endpoint stays for a manual workflow_dispatch.
 1. Fact gate, code only: compare run log / screening sheet / notes /
    skills / corrections with the marker of what was seen last time.
    Nothing new -> stop, no model call, no message. Silence is normal.
@@ -13,15 +15,22 @@ gates, model only where judgment is needed):
 3. Judgment: only what is left goes to NVIDIA Nemotron (synthesis
    lane) in one request, max 3 proposals, NO write tools — the model
    physically cannot change anything, it returns text only.
+3b. Repeat/plain gates, code only: a model proposal similar to one
+   already on the shelf, to a note/skill/correction, or to a topic
+   already closed in code is dropped, not resent in other words.
+   A proposal must be one short paragraph in plain words; code,
+   file/function names and jargon are dropped, not sent to Ruslana.
 4. Code (not the model) stores proposals on the 'proposals' shelf,
    deduplicated, trimmed to the last 10.
-5. One Telegram message only if there are NEW proposals.
-   Command «пропозиції» shows the shelf any time, routed by code.
+5. The /improve reply lists NEW proposals, or honestly says there
+   is nothing new / no proposals. Command «пропозиції» shows the
+   shelf any time, routed by code.
 
-Live conversation has priority: if a conversation is running or was
-active <10 minutes ago, the run is skipped quietly and the marker
-does not move, so the same new data is checked at the next window.
-The marker also does not move when NVIDIA fails. Background's own
+Live conversation has priority for a scheduled/manual run: if a
+conversation is running or was active <10 minutes ago, that run is
+skipped and the marker does not move. /improve is Ruslana herself
+asking, so it is not skipped. The marker also does not move when
+NVIDIA fails, so the same new data is checked on the next press. Background's own
 run-log entries are excluded from new-data detection, otherwise it
 would trigger itself forever.
 """
@@ -54,6 +63,89 @@ def _hash(text: str) -> str:
 def _norm(text: str) -> str:
     return " ".join(re.sub(r"[^0-9a-zа-яіїєґ]+", " ",
                            (text or "").lower()).split())
+
+
+# Topics already closed in code. A background proposal hitting two or
+# more keywords of a closed topic is a repeat in other words and is
+# dropped. Add a topic here when its fix ships, so the background
+# stops proposing it (19.12.2026: cache/range proposals repeated
+# after 830a567 had already closed them another way).
+CLOSED_TOPICS = (
+    {"title": "читання таблиці може показувати старий стан (кеш)",
+     "keywords": ("кеш", "cache", "trust env", "no cache",
+                  "застаріл", "проксі", "cdn", "читан")},
+    {"title": "перевірка тільки відредагованого діапазону таблиці",
+     "keywords": ("діапазон", "edit sheet", "read rows", "перевір",
+                  "перечиту", "всю вкладку", "цілу вкладку")},
+)
+
+_STOPWORDS = {
+    "і", "й", "та", "а", "але", "що", "це", "не", "на", "у", "в",
+    "до", "з", "із", "за", "для", "як", "або", "чи", "вже", "треба",
+    "варто", "може", "бути", "його", "її", "їх", "цей", "ця", "ці",
+    "the", "and", "for", "with",
+}
+
+# Technical markers that must not reach Ruslana in a proposal.
+_TECH_RE = re.compile(
+    r"(`|_|\.py\b|\bapi\b|\bget\b|\bpost\b|cache-control|"
+    r"trust_env|https?://|[a-z]+\.[a-z]+\()", re.IGNORECASE)
+
+MAX_PROPOSAL_CHARS = 320
+
+
+def _tokens(text: str) -> set:
+    return {t for t in _norm(text).split()
+            if len(t) > 2 and t not in _STOPWORDS}
+
+
+def _similar(text: str, known: str) -> bool:
+    """Same idea in other words: most significant words overlap."""
+    a, b = _tokens(text), _tokens(known)
+    if not a or not b:
+        return False
+    common = a & b
+    return len(common) >= 3 and len(common) / min(len(a), len(b)) >= 0.6
+
+
+def _is_repeat(text: str, known_texts) -> bool:
+    norm = _norm(text)
+    for topic in CLOSED_TOPICS:
+        hits = sum(1 for kw in topic["keywords"] if kw in norm)
+        if hits >= 2:
+            return True
+    return any(_similar(text, known) for known in known_texts if known)
+
+
+def _plain_proposal(text: str):
+    """One short paragraph in plain words, or None if the model
+    wrote it in technical language. Dropping beats sending Ruslana
+    text she has to decode; the prompt asks for plain words first."""
+    text = " ".join((text or "").split())  # one paragraph
+    text = re.sub(r"`[^`]*`", "", text).strip(" -•*")
+    text = " ".join(text.split())
+    if not text or _TECH_RE.search(text):
+        return None
+    if len(text) > MAX_PROPOSAL_CHARS:
+        cut = text[:MAX_PROPOSAL_CHARS]
+        end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        if end < 30:
+            return None
+        text = cut[:end + 1]
+    return text
+
+
+def _filter_model_proposals(proposals, known_texts) -> list:
+    """Plain, non-repeating model proposals only."""
+    fresh = []
+    for raw in proposals:
+        text = _plain_proposal(raw)
+        if text is None:
+            continue
+        if _is_repeat(text, list(known_texts) + fresh):
+            continue
+        fresh.append(text)
+    return fresh
 
 
 # ---------------------------------------------------------------- collect
@@ -267,10 +359,11 @@ def handle_proposals_command(prompt: str):
 
 # --------------------------------------------------------------------- run
 
-def _log(result: str, errors=None) -> None:
+def _log(result: str, errors=None, trigger: str = "background") -> None:
     try:
         from core.run_log import record_run
-        record_run({"channel": "background", "input": "денний фоновий перегляд",
+        record_run({"channel": "background", "input": ("/improve" if trigger == "improve"
+                    else "денний фоновий перегляд"),
                     "model": "NVIDIA/Nemotron", "fallback": False,
                     "tools": [], "errors": errors or [], "result": result,
                     "duration_s": None})
@@ -283,11 +376,17 @@ def _ask_model(material: str) -> list:
     from core.llm import route_llm
     answer, _ = route_llm([
         {"role": "system", "content":
-         "Ти агент Руслани, денна фонова робота. Нижче — тільки нове "
+         "Ти агент Руслани. Руслана сама натиснула /improve. Нижче — "
+         "тільки нове "
          "з минулої перевірки і те, що код уже знайшов сам. Подумай, "
          "чи повторюється одна помилка, чи суперечать нотатки одна "
          "одній або поправкам. Дай щонайбільше 3 конкретні пропозиції "
          "українською, кожна окремим рядком, що починається з «- ». "
+         "Кожна пропозиція — один короткий абзац простими словами, "
+         "щонайбільше два речення: що зробити і навіщо. Без технічних "
+         "термінів, назв файлів, функцій і коду; техніку Руслана "
+         "питає окремо, коли захоче. Не повторюй те, що вже закрито "
+         "або вже лежить на полиці пропозицій, навіть іншими словами. "
          "Цифри тільки з наведеного, з датами. Якщо судити нема про що "
          "і пропозицій нема, відповідай рівно: все чисто."},
         {"role": "user", "content": material},
@@ -305,10 +404,15 @@ def _ask_model(material: str) -> list:
     return proposals[:MAX_PROPOSALS]
 
 
-def run_background() -> dict:
+def run_background(trigger: str = "background") -> dict:
+    """trigger="improve": Ruslana pressed /improve — answer her
+    directly (no separate Telegram send), never skip for a live
+    conversation, and say honestly when there is nothing new.
+    Any other trigger keeps the old scheduled behaviour."""
+    on_demand = trigger == "improve"
     t0 = time.perf_counter()
     from core.signals import conversation_busy
-    if conversation_busy():
+    if not on_demand and conversation_busy():
         logger.info("background skipped: live conversation priority")
         return {"sent": False, "skipped": True,
                 "text": "Фон пропущено: жива розмова має пріоритет."}
@@ -317,40 +421,75 @@ def run_background() -> dict:
         marker = _load_marker()
     except Exception as e:
         logger.exception("background collect failed")
-        _log("Фон: дані не прочиталися, перевірку відкладено.", [str(e)])
+        _log("Фон: дані не прочиталися, перевірку відкладено.", [str(e)],
+             trigger)
         return {"sent": False, "skipped": True,
-                "text": "Фон: дані не прочиталися, маркер не рухався."}
+                "text": ("Не змогла прочитати дані, перевірку "
+                         "відкладено. Спробуй /improve ще раз пізніше."
+                         if on_demand else
+                         "Фон: дані не прочиталися, маркер не рухався.")}
     new = _new_parts(data, marker)
     if not _has_new(new):
-        _log("Фон: нових даних нема, перевірки нема.")
-        return {"sent": False, "skipped": False,
-                "text": "Фон: нових даних нема, тиша."}
+        _log("Фон: нових даних нема, перевірки нема.", trigger=trigger)
+        return {"sent": False, "skipped": False, "proposals": [],
+                "text": ("Нічого нового з минулої перевірки нема, "
+                         "пропозицій теж нема."
+                         if on_demand else
+                         "Фон: нових даних нема, тиша.")}
     findings = _gate_findings(data, new)
     material = _judgment_material(new, findings)
+    # What must not be proposed again: shelf, notes/skills/corrections
+    # (the journal of lessons), and topics closed in code.
+    known_texts = [p["text"] for p in _load_proposals()]
+    for items in data["shelves"].values():
+        known_texts.extend(str(v) for v in items.values())
+    if material:
+        closed = [t["title"] for t in CLOSED_TOPICS]
+        material += ("\n\nВже закрито, не пропонувати знову:\n"
+                     + "\n".join("- " + t for t in closed))
+        if known_texts:
+            material += ("\n\nВже є в нотатках/на полиці, не повторювати:\n"
+                         + "\n".join("- " + str(t)[:200]
+                                     for t in known_texts[:10]))
     model_proposals = []
     if material:
         if time.perf_counter() - t0 > TIME_BUDGET_S:
-            _log("Фон: часовий бюджет вичерпано до виклику моделі.")
+            _log("Фон: часовий бюджет вичерпано до виклику моделі.",
+                 trigger=trigger)
             return {"sent": False, "skipped": True,
-                    "text": "Фон: часовий бюджет, маркер не рухався."}
+                    "text": ("Забагато матеріалу для однієї перевірки, "
+                             "спробуй /improve ще раз."
+                             if on_demand else
+                             "Фон: часовий бюджет, маркер не рухався.")}
         try:
             model_proposals = _ask_model(material)
         except Exception as e:
             logger.exception("background NVIDIA failed")
             _log("Фон: NVIDIA не відповіла, перевірку відкладено.",
-                 [str(e)])
+                 [str(e)], trigger)
             return {"sent": False, "skipped": True,
-                    "text": "Фон: NVIDIA не відповіла, тиша, "
-                            "маркер не рухався."}
+                    "text": ("Модель зараз не відповіла, перевірку "
+                             "відкладено. Натисни /improve пізніше, "
+                             "нове не загубиться."
+                             if on_demand else
+                             "Фон: NVIDIA не відповіла, тиша, "
+                             "маркер не рухався.")}
+    # Code gates: repeats of closed/known topics and technical
+    # language never reach the shelf or Ruslana.
+    model_proposals = _filter_model_proposals(model_proposals,
+                                              known_texts)
     existing = {_norm(p["text"]) for p in _load_proposals()}
     fresh = []
     for text in findings + model_proposals:
+        text = " ".join(text.split())  # one paragraph
         if _norm(text) not in existing and _norm(text) not in {
                 _norm(f) for f in fresh}:
             fresh.append(text)
     sent = False
     if fresh:
-        chat_id = os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").split(",")[0].strip()
+        chat_id = ("" if on_demand else
+                   os.getenv("TELEGRAM_ALLOWED_USER_IDS", "")
+                   .split(",")[0].strip())
         if chat_id:
             text = (f"Фон: {len(fresh)} пропозицій, перевір:\n"
                     + "\n".join("• " + f for f in fresh)
@@ -362,13 +501,23 @@ def run_background() -> dict:
             except Exception as e:
                 logger.exception("background telegram send failed")
                 _log("Фон: повідомлення не пішло, перевірку відкладено.",
-                     [str(e)])
+                     [str(e)], trigger)
                 return {"sent": False, "skipped": True,
                         "text": "Фон: Telegram не прийняв, "
                                 "маркер не рухався."}
         _save_proposals(fresh)
     _save_marker(_marker_of(data))
-    _log(f"Фон: перевірено нове, нових пропозицій {len(fresh)}.")
+    _log(f"Фон: перевірено нове, нових пропозицій {len(fresh)}.",
+         trigger=trigger)
+    if on_demand:
+        text = (f"Що можна вдосконалити ({len(fresh)}):\n"
+                + "\n".join("• " + f for f in fresh)
+                + "\nСкажи, що впровадити, решта просто лежить "
+                  "на полиці «пропозиції»."
+                if fresh else
+                "Перевірила нове, пропозицій нема — все чисто.")
+    else:
+        text = (f"Фон: нових пропозицій {len(fresh)}."
+                if fresh else "Фон: нове перевірено, пропозицій нема.")
     return {"sent": sent, "skipped": False, "proposals": fresh,
-            "text": (f"Фон: нових пропозицій {len(fresh)}."
-                     if fresh else "Фон: нове перевірено, пропозицій нема.")}
+            "text": text}
