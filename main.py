@@ -26,6 +26,8 @@ from whatsapp import router as whatsapp_router
 from telegram_bot import router as telegram_router
 
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)  # httpx INFO logs full URLs, incl. Telegram bot token
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 UPLOAD_DIR = Path("uploads")
