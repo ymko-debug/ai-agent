@@ -83,10 +83,18 @@ def send_message(chat_id: int, text: str) -> None:
     for chunk in _chunk(text, size=4096):
         try:
             with httpx.Client(timeout=30) as client:
+                from core.answer_format import to_telegram_html
                 resp = client.post(
                     _api_url("sendMessage"),
-                    json={"chat_id": chat_id, "text": chunk},
+                    json={"chat_id": chat_id,
+                          "text": to_telegram_html(chunk),
+                          "parse_mode": "HTML"},
                 )
+                if resp.status_code >= 400:
+                    resp = client.post(
+                        _api_url("sendMessage"),
+                        json={"chat_id": chat_id, "text": chunk},
+                    )
             if resp.status_code >= 400:
                 logger.error(
                     "Telegram sendMessage failed: %s %s",

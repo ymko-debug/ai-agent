@@ -119,12 +119,30 @@ def detect_browser_intent(prompt: str) -> dict:
     return {"action": None}
 
 
+TAVILY_QUERY_LIMIT = 200
+
+
+def shorten_query(query: str, limit: int = TAVILY_QUERY_LIMIT) -> str:
+    """Cut to Tavily's limit at a word boundary instead of rejecting.
+
+    20 Dec 2026: a 314-char Adobe query was rejected whole and the
+    search silently gave nothing. Shortened is better than none.
+    """
+    q = " ".join((query or "").split())
+    if len(q) <= limit:
+        return q
+    cut = q[:limit].rsplit(" ", 1)[0].rstrip(" ,;:—-")
+    import logging
+    logging.getLogger("search").warning(
+        "Tavily query shortened %d -> %d chars", len(q), len(cut))
+    return cut
+
+
 def search_web(query: str, max_results: int = 4) -> str | None:
     if not TAVILY_API_KEY:
         return None
-    
-    if len(query) > 200:
-        import logging; logging.getLogger("search").warning("Tavily query too long (%d chars), rejecting: %s", len(query), query[:100] + "...")
+    query = shorten_query(query)
+    if not query:
         return None
     import time
 
