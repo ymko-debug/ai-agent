@@ -64,6 +64,11 @@ def _japan(code4: str) -> dict:
                        or pick("float_shares", "shares_issued")),
             "period": pick("fiscal_year", "period_end", "fiscal_period_end"),
             "net_income": pick("net_income"), "eps": pick("eps"),
+            "revenue": pick("revenue", "net_sales", "sales"),
+            "ocf": pick("operating_cash_flow", "cash_flow_from_operations"),
+            "capex": pick("capex", "capital_expenditures"),
+            "flow_period": pick("fiscal_year", "period_end"),
+            "filed": None,
             "balance_currency": "JPY", "form": None,
             "source": "EDINET DB (офіційні звіти EDINET)"}
 
@@ -96,18 +101,53 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
             if v.get("end", "") > best.get("end", ""):
                 best, best_unit = v, unit
         return best, best_unit
+    def latest_duration(tags):
+        """Income/cash-flow facts are durations (start..end), often YTD
+        cumulative. For DCF we need the full fiscal year: prefer facts
+        spanning >300 days, latest end; fall back to latest end overall.
+        Returns (fact dict, unit)."""
+        from datetime import date
+        best, best_unit, best_key = {}, None, None
+        for tag in tags:
+            units = facts.get("us-gaap", {}).get(tag, {}).get("units", {})
+            if prefer_currency and prefer_currency in units:
+                units = {prefer_currency: units[prefer_currency]}
+            for unit, vals in units.items():
+                for v in vals:
+                    try:
+                        d0 = date.fromisoformat(v["start"]); d1 = date.fromisoformat(v["end"])
+                        days = (d1 - d0).days
+                    except Exception:
+                        continue
+                    key = (1 if days > 300 else 0, v.get("end", ""), days)
+                    if best_key is None or key > best_key:
+                        best, best_unit, best_key = v, unit, key
+            if best:
+                break
+        return best, best_unit
     ca, ca_unit = latest("us-gaap", "AssetsCurrent")
     tl, tl_unit = latest("us-gaap", "Liabilities")
     sh, _ = latest("dei", "EntityCommonStockSharesOutstanding")
     # Never weighted-average shares for NCAV: that field is for EPS.
     # No shares-outstanding fact -> shares None, reported honestly.
-    ni, _ = latest("us-gaap", "NetIncomeLoss")
-    eps, _ = latest("us-gaap", "EarningsPerShareDiluted")
+    ni, _ = latest_duration(["NetIncomeLoss"])
+    eps, _ = latest_duration(["EarningsPerShareDiluted"])
+    rev, _ = latest_duration(["RevenueFromContractWithCustomerExcludingAssessedTax",
+                              "Revenues", "SalesRevenueNet"])
+    ocf, _ = latest_duration(["NetCashProvidedByUsedInOperatingActivities",
+                              "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"])
+    capex, _ = latest_duration(["PaymentsToAcquirePropertyPlantAndEquipment",
+                                "PaymentsToAcquireProductiveAssets"])
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
             "net_income": ni.get("val"), "eps": eps.get("val"),
             "shares": sh.get("val"), "period": ca.get("end"),
             "balance_currency": ca_unit if ca_unit == tl_unit else None,
-            "form": ca.get("form"),
+            "form": ca.get("form"), "filed": ca.get("filed"),
+            "revenue": rev.get("val"), "ocf": ocf.get("val"),
+            "capex": capex.get("val"),
+            "flow_period": (f"{ocf.get('start')}..{ocf.get('end')}"
+                            if ocf.get("start") else None),
+            "flow_form": ocf.get("form"), "flow_filed": ocf.get("filed"),
             "source": "SEC EDGAR XBRL"}
 
 def company_financials(symbol: str) -> str:
@@ -133,9 +173,21 @@ def company_financials(symbol: str) -> str:
     except Exception:
         pass
     lines += [
-             f"Баланс, період {d['period']}, валюта балансу {bal_ccy}: "
+             f"Баланс, період {d['period']}"
+             + (f", форма {d.get('form')}, подано {d.get('filed')}"
+                if d.get('form') else "")
+             + f", валюта балансу {bal_ccy}: "
              f"оборотні активи {ca}, усі зобов'язання {tl}, акцій {sh}",
              f"Чистий прибуток {d.get('net_income')}, EPS {d.get('eps')}",
+             f"Виручка {d.get('revenue')}, період потоків {d.get('flow_period')}"
+             + (f", форма {d.get('flow_form')}, подано {d.get('flow_filed')}"
+                if d.get('flow_form') else ""),
+             (f"Грошовий потік: операційний (OCF) {d.get('ocf')}, "
+              f"капітальні витрати (capex) {d.get('capex')}, "
+              f"вільний потік FCF = OCF - capex = {d['ocf'] - d['capex']}"
+              if d.get('ocf') is not None and d.get('capex') is not None
+              else "Грошовий потік: нема даних у джерелі, FCF не рахую, "
+                   "не вигадуй."),
              f"Джерело: {d['source']}; ціна Yahoo Finance"]
     if ca and tl and sh and price:
         ncav = (ca - tl) / sh

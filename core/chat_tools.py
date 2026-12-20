@@ -27,7 +27,7 @@ TOOLS = [
   "description":"Search the web for current facts: company price, P/E, profit/loss years, news. Use before recording a screening result if you do not have verified numbers. Cite sources from results; never invent figures.",
   "parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
  {"type":"function","function":{"name":"company_financials",
-  "description":"Balance sheet for NCAV: current assets, total liabilities, shares, price, NCAV per share. Japan tickers like 2193.T via EDINET DB, US tickers via SEC EDGAR. Use this instead of web search for financial numbers.",
+  "description":"Balance sheet for NCAV plus cash flow for DCF: current assets, total liabilities, shares, price, NCAV per share, revenue, operating cash flow (OCF), capex, free cash flow FCF = OCF - capex, latest period and filing date. Japan tickers like 2193.T via EDINET DB, US tickers via SEC EDGAR. Use this instead of web search for financial numbers.",
   "parameters":{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}}},
  {"type":"function","function":{"name":"price_history",
   "description":"Price history and dividends for ONE ticker WITH exchange suffix (e.g. LULU, 2193.T, 1999.F for SAITA Fukuoka, 5979.N Nagoya): last close with date, min/max over 1y and 2y with dates, dividends (date, amount per share; empty list means none paid), splits, trading days, source and request time. Yahoo Finance chart range=2y; closes are split-adjusted by Yahoo. Use when Ruslana asks how a price moved over a year/two, its range, or dividend history. No data is an explicit error, never zeros; stale last close carries a warning, repeat it.",
