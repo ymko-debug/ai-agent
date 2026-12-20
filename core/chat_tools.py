@@ -61,6 +61,9 @@ TOOLS = [
  {"type":"function","function":{"name":"record_ncav_candidate",
   "description":"Insert a net-net candidate block into its country section of the main NCAV tab (Аркуш1), creating the section if needed. Only for companies that passed screening: price/NCAV computed from official figures, not loss-making. Amounts in millions, same currency as price. Always fill business (what it does / how it earns, plain words) and conclusion.",
   "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"shares_m":{"type":"number"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"source":{"type":"string"},"price_date":{"type":"string","description":"date of the price, YYYY-MM-DD"},"note":{"type":"string"},"business":{"type":"string"},"conclusion":{"type":"string"}},"required":["company","ticker","price","shares_m","current_assets_m","total_liabilities_m","source","price_date","business","conclusion"]}}},
+ {"type":"function","function":{"name":"record_company_case",
+  "description":"Write a full company case block into the DCF tab (Оцінка — DCF) of the main Buffett sheet: price with date, wonderful block score, management, balance, revenue, OCF, capex, FCF as live formula =OCF-capex with formula in words, DCF assumptions, value, buy limit as live formula =value*0.7 (30% margin; Graham 2/3 is net-net only), verdict, sources. Only when Ruslana asks to record the case. Fill only verified numbers with sources and price_date; missing fields stay empty, never invent. An existing block for the ticker is never overwritten; the tool re-reads and verifies.",
+  "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"price_date":{"type":"string","description":"YYYY-MM-DD"},"currency":{"type":"string","description":"symbol, default $"},"wonderful_score":{"type":"number","description":"0-100"},"management":{"type":"string"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"shares_m":{"type":"number"},"revenue_m":{"type":"number"},"ocf_m":{"type":"number"},"capex_m":{"type":"number"},"growth_pct":{"type":"number"},"discount_pct":{"type":"number"},"terminal_pct":{"type":"number"},"dcf_assumptions":{"type":"string"},"dcf_value":{"type":"number"},"verdict":{"type":"string","description":"Купувати / Тримати / Продавати"},"conclusion":{"type":"string"},"sources":{"type":"string"}},"required":["company","ticker","price_date","sources"]}}},
  {"type":"function","function":{"name":"move_ncav_block",
   "description":"Move an existing net-net block on the main NCAV tab (Аркуш1) into its country section (e.g. ЯПОНІЯ for .T tickers) and fix its labels. Use when Ruslana says a block stands in the wrong place. One company per call; verify by the tool result, it re-reads the tab.",
   "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"}},"required":["company"]}}},
@@ -238,6 +241,14 @@ def _run_inner(name: str, args: dict) -> str:
                 args.get("business",""), args.get("conclusion",""),
                 price_date=str(args["price_date"]).strip())
             return f"Записано в основну net-net вкладку: {msg}" if ok else f"Запис не вдався: {msg}"
+        if name == "record_company_case":
+            if not str(args.get("sources", "")).strip():
+                return "Не записую кейс: нема джерел цифр."
+            if not str(args.get("price_date", "")).strip():
+                return "Не записую кейс: нема дати ціни (price_date)."
+            from core.company_case import record_company_case
+            ok, msg = record_company_case(args)
+            return msg if ok else f"Запис кейсу не вдався: {msg}"
         if name == "move_ncav_block":
             from core.sheet_results import move_ncav_block
             ok, msg = move_ncav_block(args["company"], args.get("ticker",""))
