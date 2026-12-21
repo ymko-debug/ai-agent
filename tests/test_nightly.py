@@ -110,3 +110,71 @@ def test_nightly_report_has_no_improvement_section():
             p.stop()
     assert r["text"] == "PRICES\n\nMEMORY\n\nCORRECTIONS\n\nNETNET"
     assert "вдосконалити" not in r["text"]
+
+
+def _price_rows(below_symbols):
+    rows = []
+    for sym in ("LULU", "ADBE", "NVDA"):
+        rows.append({"name": sym.title(), "symbol": sym, "last_price": 10,
+                     "currency": "USD", "buy_price": 20,
+                     "below_buy": sym in below_symbols,
+                     "alerted_below": False})
+    return rows
+
+
+def test_prices_only_new_crossings_since_last_report():
+    # alerted_below in watchlist.json resets on a fresh Render instance,
+    # so the reported set must come from corememory: same names below
+    # two nights running are reported once, then "none new".
+    from core.nightly import _price_section
+    store = {}
+
+    def fake_get(namespace=None):
+        return [{"key": k, "value": v} for k, v in store.items()]
+
+    def fake_update(namespace, key, value, **kw):
+        store[key] = value
+        return True
+
+    with patch("core.prices.check_all",
+               return_value=_price_rows({"LULU", "ADBE"})), \
+         patch("core.db.get_core_memory", side_effect=fake_get), \
+         patch("core.db.update_core_memory", side_effect=fake_update):
+        first = _price_section()
+        second = _price_section()
+    assert "LULU" in first and "ADBE" in first
+    assert second == "🔔 Нових нижче межі купівлі нема."
+
+
+def test_prices_rearm_after_climbing_back_above():
+    from core.nightly import _price_section
+    store = {"alerted_below": '["LULU"]'}
+
+    def fake_get(namespace=None):
+        return [{"key": k, "value": v} for k, v in store.items()]
+
+    def fake_update(namespace, key, value, **kw):
+        store[key] = value
+        return True
+
+    with patch("core.db.get_core_memory", side_effect=fake_get), \
+         patch("core.db.update_core_memory", side_effect=fake_update):
+        with patch("core.prices.check_all", return_value=_price_rows(set())):
+            assert "нема" in _price_section()      # above again: re-armed
+        with patch("core.prices.check_all",
+                   return_value=_price_rows({"LULU"})):
+            assert "LULU" in _price_section()      # crosses again: new
+
+
+def test_memory_section_is_exactly_one_line():
+    # Model restating rules over many lines must not reach Ruslana:
+    # code keeps the first line only.
+    from core.nightly import _memory_section
+    rows = [{"namespace": "corrections", "key": "a", "value": "правило"}]
+    long_answer = ("Проблема в пам'яті: дубль правила про DCF.\n"
+                   "- правило один\n- правило два\n- правило три")
+    with patch("core.db.get_core_memory", return_value=rows), \
+         patch("core.llm.route_llm", return_value=(long_answer, "fake")):
+        out = _memory_section()
+    assert out == "🧠 Проблема в пам'яті: дубль правила про DCF."
+    assert "\n" not in out

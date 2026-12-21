@@ -1,8 +1,12 @@
 """Nightly background work, run by GitHub Actions cron hitting /nightly.
 
 Deep/slow models are fine here: nobody waits. Tasks:
-1. Price marks: alert only on NEW crossings below buy price.
-2. Memory review: deep model proposes cleanup (never deletes itself).
+1. Price marks: alert only on NEW crossings below buy price since the
+   last report. The already-reported set lives in corememory, not in
+   watchlist.json: Render's disk is ephemeral, a fresh instance reset
+   alerted_below to False and the same list went out every night.
+2. Memory review: ONE line only — clean, or the problem named.
+   Never a restatement of the rules.
 3. Corrections count.
 4. Net-net search.
 No self-improvement proposals here: generated from memory they only
@@ -70,19 +74,41 @@ def _mark_completed(now: datetime | None = None) -> None:
     except Exception:
         logger.exception("nightly completion marker write failed")
 
+_ALERTED_KEY = "alerted_below"
+
+def _alerted_symbols() -> set:
+    """Symbols already reported below their buy limit (corememory)."""
+    import json
+    try:
+        from core.db import get_core_memory
+        for row in get_core_memory(_MARKER_NAMESPACE):
+            if row.get("key") == _ALERTED_KEY:
+                return set(json.loads(row["value"]))
+    except Exception:
+        logger.exception("nightly alerted-below state unreadable")
+    return set()
+
+def _save_alerted_symbols(symbols: set) -> None:
+    import json
+    try:
+        from core.db import update_core_memory
+        update_core_memory(_MARKER_NAMESPACE, _ALERTED_KEY,
+                           json.dumps(sorted(symbols)),
+                           source="nightly", confidence=1.0)
+    except Exception:
+        logger.exception("nightly alerted-below state write failed")
+
 def _price_section() -> str:
-    from core.prices import check_all, load_watchlist, save_watchlist
+    from core.prices import check_all
     rows = check_all()
-    new = [r for r in rows if r.get("below_buy") and not r.get("alerted_below")]
-    entries = load_watchlist()
-    by_symbol = {r["symbol"]: r for r in rows}
-    for e in entries:
-        r = by_symbol.get(e["symbol"])
-        if r:
-            e["alerted_below"] = bool(r.get("below_buy"))
-    save_watchlist(entries)
+    below = [r for r in rows if r.get("below_buy")]
+    already = _alerted_symbols()
+    new = [r for r in below if r["symbol"] not in already]
+    # Current below set becomes the reported set: a name that climbs
+    # back above its limit drops out and re-arms for the next crossing.
+    _save_alerted_symbols({r["symbol"] for r in below})
     if not new:
-        return ""
+        return "🔔 Нових нижче межі купівлі нема."
     lines = [f"• {r['name']} ({r['symbol']}): {r['last_price']} {r.get('currency','')}, "
              f"межа {r['buy_price']}" for r in new]
     return "🔔 Нові нижче межі купівлі:\n" + "\n".join(lines)
@@ -94,16 +120,24 @@ def _memory_section() -> str:
         if not rows:
             return ""
         rows = [r for r in rows if r["namespace"] in ("user","agent","corrections")]
+        if not rows:
+            return "🧠 Пам'ять чиста."
         facts = "\n".join(f"- [{r['namespace']}] {r['value']}" for r in rows[:200])
         from core.llm import route_llm
         answer, _ = route_llm([
             {"role": "system", "content":
-             "Ти переглядаєш пам'ять агента вночі. Знайди дублі, суперечності "
-             "і застаріле. Нічого не видаляй сам — тільки запропонуй список "
-             "коротко, українською. Якщо все чисто, так і скажи одним рядком."},
+             "Ти переглядаєш пам'ять агента вночі: дублі, суперечності, "
+             "застаріле, сміття. Відповідь РІВНО одним рядком українською: "
+             "або «Пам'ять чиста.», або «Проблема в пам'яті: <коротко що саме>». "
+             "Не переказуй правила і факти з пам'яті, жодних списків."},
             {"role": "user", "content": facts},
         ], task_type="synthesis")
-        return "🧠 Перегляд пам'яті:\n" + answer.strip()
+        # Code guard: whatever the model returns, one line goes out.
+        line = next((ln.strip(" -*#") for ln in answer.splitlines()
+                     if ln.strip()), "")
+        if not line:
+            return "🧠 Перегляд пам'яті не вдався цієї ночі."
+        return "🧠 " + line[:200]
     except Exception:
         logger.exception("nightly memory review failed")
         return "🧠 Перегляд пам'яті не вдався цієї ночі."
