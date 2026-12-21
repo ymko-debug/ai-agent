@@ -98,12 +98,16 @@ def merge_new(existing, new, today):
                 if date.fromisoformat(e["effective_date"]) >= today - timedelta(days=7)]
     return existing, added
 
-def weekly_check(today=None, search=None, llm=None):
-    """Monday: search public announcements, extract, store. Returns text."""
+def weekly_check(today=None, search=None, llm=None, force=False):
+    """Monday: search public announcements, extract, store. Returns text.
+
+    force=True is the one-off test run Ruslana approved 22 Dec 2026:
+    same check tonight, Monday schedule and its marker untouched.
+    """
     today = today or date.today()
-    if today.weekday() != 0:
+    if not force and today.weekday() != 0:
         return ""
-    if _load(_CHECK_KEY, "") == today.isoformat():
+    if not force and _load(_CHECK_KEY, "") == today.isoformat():
         return ""
     if search is None:
         from core.search import search_web as search
@@ -120,7 +124,9 @@ def weekly_check(today=None, search=None, llm=None):
             result = None
         if result:
             blocks.append(f"### {name}\n{result}")
-    _save(_CHECK_KEY, today.isoformat())
+    if not force:
+        _save(_CHECK_KEY, today.isoformat())
+    logger.info("index check run force=%s date=%s blocks=%s", force, today, len(blocks))
     if not blocks:
         return ""
     if llm is None:

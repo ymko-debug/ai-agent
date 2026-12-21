@@ -118,6 +118,16 @@ def _process_user_message(
     if _corr is not None:
         return _corr
 
+    # ── Index test command ("індекси тест", approved 22 Dec 2026) ──
+    if re.match(r"^\s*індекси\s+тест\s*[.!]?\s*$", prompt, re.IGNORECASE):
+        from core.index_events import weekly_check
+        from datetime import date as _date
+        _txt = weekly_check(today=_date.today(), force=True)
+        return {"answer": _txt or ("✅ Тест індексного моніторингу виконано сьогодні: "
+                "майбутніх оголошених змін індексів не знайдено. "
+                "Постійний розклад лишається понеділок."),
+                "provider": "Index monitor", "search_label": "📅 індекси тест"}
+
     # ── Gate-check command ("відсів: Company (TICKER), ...") ───────────────
     from core.gate_check import parse_companies, run_gate_check, USAGE
     _gate_companies = parse_companies(prompt)
