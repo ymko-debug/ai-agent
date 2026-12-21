@@ -3,7 +3,11 @@
 Deep/slow models are fine here: nobody waits. Tasks:
 1. Price marks: alert only on NEW crossings below buy price.
 2. Memory review: deep model proposes cleanup (never deletes itself).
-3. Day summary: corrections + open threads, short.
+3. Corrections count.
+4. Net-net search.
+No self-improvement proposals here: generated from memory they only
+restated rules. Improvements live in /improve (core/background.py),
+on Ruslana's press, with new-data and no-repeat gates.
 Result goes to Ruslana in Telegram. Silent price section if no crossings.
 """
 from __future__ import annotations
@@ -114,29 +118,6 @@ def _corrections_section() -> str:
     except Exception:
         return ""
 
-def _improvement_section() -> str:
-    """Agent proposes its own improvements; Ruslana approves, Olive builds."""
-    try:
-        from core.db import get_core_memory
-        rows = get_core_memory()
-        rows = [r for r in rows if r["namespace"] in ("user","agent","corrections")]
-        facts = "\n".join(f"- [{r['namespace']}] {r['value']}" for r in rows[:150])
-        from core.llm import route_llm
-        answer, _ = route_llm([
-            {"role": "system", "content":
-             "Ти агент Руслани. Подивися на свою пам'ять і поправки. "
-             "Запропонуй щонайбільше 3 конкретні вдосконалення себе: "
-             "якого інструмента чи даних тобі бракує, що працює погано. "
-             "Коротко, українською, списком. Якщо все добре, скажи одним рядком."},
-            {"role": "user", "content": facts or "Пам'ять порожня."},
-        ], task_type="synthesis")
-        return "🔧 Що мені треба вдосконалити:\n" + answer.strip()
-    except Exception:
-        logger.exception("nightly improvement section failed")
-        return ""
-
-
-
 def _netnet_section() -> str:
     """Night net-net search: screener candidates, verify live, record new."""
     try:
@@ -164,7 +145,7 @@ def run_nightly() -> dict:
         return {"sent": False, "skipped": True,
                 "text": "Нічна робота вже виконана; запасний запуск пропущено."}
     sections = [s for s in (_price_section(), _memory_section(),
-                            _corrections_section(), _netnet_section(), _improvement_section()) if s]
+                            _corrections_section(), _netnet_section()) if s]
     text = "\n\n".join(sections) if sections else "🌙 Нічна перевірка: усе спокійно."
     sent = False
     chat_id = os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").split(",")[0].strip()

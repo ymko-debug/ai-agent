@@ -4,7 +4,7 @@ from unittest.mock import patch
 from core.nightly import _already_completed_today, _mark_completed, run_nightly
 
 SECTIONS = ("_price_section", "_memory_section", "_corrections_section",
-            "_netnet_section", "_improvement_section")
+            "_netnet_section")
 
 
 def _quiet_sections():
@@ -90,3 +90,23 @@ def test_mark_completed_writes_vienna_date():
 def test_marker_unreadable_runs_anyway():
     with patch("core.db.get_core_memory", side_effect=RuntimeError("db down")):
         assert _already_completed_today() is False
+
+
+def test_nightly_report_has_no_improvement_section():
+    # Improvement proposals come only from /improve; nightly keeps
+    # prices, memory review, corrections count and net-net search.
+    values = {"_price_section": "PRICES", "_memory_section": "MEMORY",
+              "_corrections_section": "CORRECTIONS", "_netnet_section": "NETNET"}
+    patches = [patch(f"core.nightly.{name}", return_value=value)
+               for name, value in values.items()]
+    for p in patches:
+        p.start()
+    try:
+        with patch("core.nightly._already_completed_today", return_value=False), \
+             patch("core.nightly._mark_completed"):
+            r = run_nightly()
+    finally:
+        for p in patches:
+            p.stop()
+    assert r["text"] == "PRICES\n\nMEMORY\n\nCORRECTIONS\n\nNETNET"
+    assert "вдосконалити" not in r["text"]
