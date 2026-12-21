@@ -4,7 +4,7 @@ from unittest.mock import patch
 from core.nightly import _already_completed_today, _mark_completed, run_nightly
 
 SECTIONS = ("_price_section", "_memory_section", "_corrections_section",
-            "_netnet_section")
+            "_netnet_section", "_special_section")
 
 
 def _quiet_sections():
@@ -96,7 +96,7 @@ def test_nightly_report_has_no_improvement_section():
     # Improvement proposals come only from /improve; nightly keeps
     # prices, memory review, corrections count and net-net search.
     values = {"_price_section": "PRICES", "_memory_section": "MEMORY",
-              "_corrections_section": "CORRECTIONS", "_netnet_section": "NETNET"}
+              "_corrections_section": "CORRECTIONS", "_netnet_section": "NETNET", "_special_section": ""}
     patches = [patch(f"core.nightly.{name}", return_value=value)
                for name, value in values.items()]
     for p in patches:

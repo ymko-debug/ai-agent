@@ -172,6 +172,17 @@ def _netnet_section() -> str:
         logger.exception("nightly netnet failed")
         return "🔎 Net-net пошук цієї ночі не вдався."
 
+def _special_section() -> str:
+    """Weekly (Monday) spread check for recorded special situations."""
+    try:
+        from core.special_situations import weekly_due, check_special_spreads
+        if not weekly_due(_vienna_date()):
+            return ""
+        return "📐 " + check_special_spreads(today=_vienna_date())
+    except Exception:
+        logger.exception("nightly special situations failed")
+        return "📐 Перевірка спредів особливих ситуацій цієї ночі не вдалася."
+
 def run_nightly() -> dict:
     if _already_completed_today():
         logger.info("nightly already completed today (Vienna date); "
@@ -179,7 +190,7 @@ def run_nightly() -> dict:
         return {"sent": False, "skipped": True,
                 "text": "Нічна робота вже виконана; запасний запуск пропущено."}
     sections = [s for s in (_price_section(), _memory_section(),
-                            _corrections_section(), _netnet_section()) if s]
+                            _corrections_section(), _netnet_section(), _special_section()) if s]
     text = "\n\n".join(sections) if sections else "🌙 Нічна перевірка: усе спокійно."
     sent = False
     chat_id = os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").split(",")[0].strip()

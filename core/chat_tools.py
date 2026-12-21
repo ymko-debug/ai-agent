@@ -64,6 +64,15 @@ TOOLS = [
  {"type":"function","function":{"name":"screen_us_companies",
   "description":"Screen US listed companies for net-net candidates via free SEC EDGAR frames (bulk XBRL, no key): gates in code NCAV>0, profitable last full year, then live Yahoo price with price/NCAV<=1. Returns candidates with formula shown; verdict is only observe, never buy from a screener. Verify each with company_financials (ADS ratio, currency, balance date) before recording with record_screening_result verdict спостерігати.",
   "parameters":{"type":"object","properties":{"limit":{"type":"integer"}},"required":[]}}},
+ {"type":"function","function":{"name":"screen_special_situations",
+  "description":"Monitor special situations: recent SEC 8-K merger/spin-off/liquidation events, narrow exact-phrase filter, small caps only (market cap up to $2bn, unknown cap excluded). Candidates unverified: deal price, closing date and risk only from the filing. No buy verdict ever.",
+  "parameters":{"type":"object","properties":{"days":{"type":"integer"},"limit":{"type":"integer"}},"required":[]}}},
+ {"type":"function","function":{"name":"record_special_situation",
+  "description":"Record one verified special situation into «Особливі ситуації» tab: company, ticker, event type, deal price, market price with date, expected closing, risk, source (the 8-K). Spread and annualized computed in code, formula in words and numbers; missing closing stays нема даних. No buy verdict.",
+  "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"event_type":{"type":"string"},"deal_price":{"type":"number"},"market_price":{"type":"number"},"price_date":{"type":"string"},"closing_date":{"type":"string"},"risk":{"type":"string"},"source":{"type":"string"}},"required":["company","ticker","event_type","deal_price","market_price","source"]}}},
+ {"type":"function","function":{"name":"check_special_spreads",
+  "description":"Weekly spread check for recorded special situations: re-reads «Особливі ситуації» tab, refreshes price, spread, annualized in place, reports each line. No buy verdict.",
+  "parameters":{"type":"object","properties":{}}}},
  {"type":"function","function":{"name":"record_ncav_candidate",
   "description":"Insert a net-net candidate block into its country section of the main NCAV tab (Аркуш1), creating the section if needed. Only for companies that passed screening: price/NCAV computed from official figures, not loss-making. Amounts in millions, same currency as price. Always fill business (what it does / how it earns, plain words) and conclusion.",
   "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"shares_m":{"type":"number"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"source":{"type":"string"},"price_date":{"type":"string","description":"date of the price, YYYY-MM-DD"},"note":{"type":"string"},"business":{"type":"string"},"conclusion":{"type":"string"}},"required":["company","ticker","price","shares_m","current_assets_m","total_liabilities_m","source","price_date","business","conclusion"]}}},
@@ -237,6 +246,16 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "screen_us_companies":
             from core.us_netnet import screen_us_netnet
             return screen_us_netnet(limit=int(args.get("limit") or 25))
+        if name == "screen_special_situations":
+            from core.special_situations import screen_special_situations
+            return screen_special_situations(days=int(args.get("days") or 7), limit=int(args.get("limit") or 15))
+        if name == "record_special_situation":
+            from core.special_situations import record_special_situation
+            ok, msg = record_special_situation(args)
+            return msg if ok else f"Запис не вдався: {msg}"
+        if name == "check_special_spreads":
+            from core.special_situations import check_special_spreads
+            return check_special_spreads()
         if name == "record_ncav_candidate":
             # Guard (case 8): a number without source or price date
             # never reaches the sheet.
