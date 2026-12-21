@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.parse import unquote
 
 import core.sheet_results as sr
-from core.sheet_results import edit_sheet, read_rows, resolve_sheet_file
+from core.sheet_results import append_rows, edit_sheet, read_rows, resolve_sheet_file
 from core.sheet_thresholds import DEFAULT_SHEET_ID
 
 
@@ -25,6 +25,10 @@ class _Resp:
 
     def json(self):
         return {"values": self._values or []}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
 
 
 class _FakeClient:
@@ -65,6 +69,10 @@ class _FakeClient:
         for i, row in enumerate(type(self).stored or []):
             for j, cell in enumerate(row):
                 type(self).grid[(r1 + i, c1 + j)] = cell
+        return _Resp(200)
+
+    def post(self, url, headers=None, json=None):
+        type(self).calls.append(("POST", url, json))
         return _Resp(200)
 
     def get(self, url, headers=None):
@@ -117,6 +125,7 @@ def _run_mocked(fn, monkeypatch):
     _FakeClient.grid = {}
     monkeypatch.delenv("BUFFETT_SHEET_ID", raising=False)
     monkeypatch.delenv("PAPER_PORTFOLIO_SHEET_ID", raising=False)
+    monkeypatch.delenv("NET_NET_SHEET_ID", raising=False)
     with patch.dict(sys.modules, _fake_google_modules()), \
          patch("core.sheet_thresholds._credentials_info",
                return_value={"type": "service_account"}), \
@@ -141,12 +150,23 @@ def test_resolve_paper_by_name_and_full_title():
         assert sheet_id == sr.PAPER_SHEET_ID
 
 
+def test_resolve_net_net_by_name_and_full_title(monkeypatch):
+    monkeypatch.delenv("NET_NET_SHEET_ID", raising=False)
+    for file in ("net-net", "net net", "нет-нет",
+                 "Net-net — ранній Баффет"):
+        name, sheet_id, error = resolve_sheet_file(file)
+        assert (name, error) == ("net-net", "")
+        assert sheet_id == sr.NET_NET_SHEET_ID
+
+
 def test_resolve_refuses_unknown_and_raw_id():
-    for file in ("інший файл", sr.PAPER_SHEET_ID, DEFAULT_SHEET_ID,
+    for file in ("інший файл", sr.PAPER_SHEET_ID, sr.NET_NET_SHEET_ID,
+                 DEFAULT_SHEET_ID,
                  "https://docs.google.com/spreadsheets/d/x"):
         name, sheet_id, error = resolve_sheet_file(file)
         assert name is None and sheet_id is None
         assert "не дозволений" in error and "паперовий портфель" in error
+        assert "net-net" in error
 
 
 def test_resolve_env_overrides_id_not_name(monkeypatch):
@@ -154,6 +174,9 @@ def test_resolve_env_overrides_id_not_name(monkeypatch):
     assert resolve_sheet_file("паперовий портфель")[1] == "env-paper-id"
     # The env ID itself is still not a name the model may pass.
     assert resolve_sheet_file("env-paper-id")[2]
+    monkeypatch.setenv("NET_NET_SHEET_ID", "env-net-net-id")
+    assert resolve_sheet_file("net-net")[1] == "env-net-net-id"
+    assert resolve_sheet_file("env-net-net-id")[2]
 
 
 # ------------------------------------------------------------ edit_sheet
@@ -233,12 +256,32 @@ def test_read_paper_portfolio_wide_default_tab(monkeypatch):
     assert "Аркуш1!A1:Z200" in url
 
 
-def test_read_default_is_screening_tab_of_main(monkeypatch):
+def test_read_default_is_screening_tab_of_net_net(monkeypatch):
     ok, text = _run_mocked(lambda: read_rows(), monkeypatch)
+    assert ok
+    url = unquote(_FakeClient.calls[0][1])
+    assert f"/spreadsheets/{sr.NET_NET_SHEET_ID}/" in url
+    assert "Відсів агента!A1:Z200" in url
+
+
+def test_read_explicit_main_is_screening_tab_of_main(monkeypatch):
+    ok, text = _run_mocked(lambda: read_rows(file="головна"), monkeypatch)
     assert ok
     url = unquote(_FakeClient.calls[0][1])
     assert f"/spreadsheets/{DEFAULT_SHEET_ID}/" in url
     assert "Відсів агента!A1:I200" in url
+
+
+def test_append_screening_writes_net_net_file(monkeypatch):
+    ok, msg = _run_mocked(
+        lambda: append_rows([["2026-12-21", "TEST CO", "0000.T"]]),
+        monkeypatch)
+    assert ok, msg
+    assert "net-net" in msg
+    method, url, _ = _FakeClient.calls[0]
+    assert method == "POST"
+    assert f"/spreadsheets/{sr.NET_NET_SHEET_ID}/" in unquote(url)
+    assert "Відсів агента!A1:I1:append" in unquote(url)
 
 
 def test_read_unknown_file_refused_before_http(monkeypatch):
@@ -255,7 +298,7 @@ def test_chat_tool_schemas_offer_only_allowlisted_names():
     by_name = {t["function"]["name"]: t["function"] for t in TOOLS}
     for tool in ("edit_sheet", "read_screening_sheet"):
         enum = by_name[tool]["parameters"]["properties"]["file"]["enum"]
-        assert enum == ["головна", "паперовий портфель"]
+        assert enum == ["головна", "паперовий портфель", "net-net"]
 
 
 def test_chat_tool_dispatch_passes_file():

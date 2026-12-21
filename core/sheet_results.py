@@ -8,7 +8,8 @@ read_rows shows every row with its real sheet row number, empty rows
 included, so the model never guesses row order (18 Dec 2026: without
 numbers it hallucinated duplicates that were not in the tab).
 edit_sheet and read_rows take an optional file NAME from a fixed allowlist (main
-sheet by default, paper portfolio); the model never passes a raw
+sheet, paper portfolio, net-net); screening «Відсів агента» lives in the
+net-net file, so append_rows and read_rows() with no file target it; the model never passes a raw
 spreadsheet ID, so a mistake cannot reach any other file. Same service
 account env GOOGLE_SERVICE_ACCOUNT_JSON, shared as Editor on each
 allowed file. Failure is reported honestly to the user; the chat
@@ -29,7 +30,9 @@ HEADER = ["Дата","Компанія","Тікер","Ціна","P/E","Збит�
 # writes. Adding a file is a code change with Ruslana's word.
 MAIN_FILE = "головна"
 PAPER_FILE = "паперовий портфель"
+NET_NET_FILE = "net-net"
 PAPER_SHEET_ID = "1_0tBL44o9tevTLsCQpT3ZigD4n5dKxlrWPOZFqd8sGM"
+NET_NET_SHEET_ID = "1O1W72wfiIC4B1mTqCqXZ38WuJ4Wu8HvauaH0A9h1Ca0"
 PAPER_TAB = "Аркуш1"
 _FILE_ALIASES = {
     "": MAIN_FILE,
@@ -42,6 +45,11 @@ _FILE_ALIASES = {
     "паперовий портфель - тіньові інвестиції": PAPER_FILE,
     "paper": PAPER_FILE,
     "paper portfolio": PAPER_FILE,
+    "net-net": NET_NET_FILE,
+    "net net": NET_NET_FILE,
+    "нет-нет": NET_NET_FILE,
+    "net-net — ранній баффет": NET_NET_FILE,
+    "net-net - ранній баффет": NET_NET_FILE,
 }
 
 
@@ -55,8 +63,12 @@ def resolve_sheet_file(file=None):
     name = _FILE_ALIASES.get(key)
     if name is None:
         return None, None, (f"файл {file!r} не дозволений. Дозволені тільки: "
-                            f"«{MAIN_FILE}» (за замовчуванням) і "
-                            f"«{PAPER_FILE}». Передай назву, не ID.")
+                            f"«{MAIN_FILE}» (за замовчуванням), "
+                            f"«{PAPER_FILE}» і «{NET_NET_FILE}». "
+                            f"Передай назву, не ID.")
+    if name == NET_NET_FILE:
+        return name, os.environ.get("NET_NET_SHEET_ID",
+                                    NET_NET_SHEET_ID), ""
     if name == PAPER_FILE:
         return name, os.environ.get("PAPER_PORTFOLIO_SHEET_ID",
                                     PAPER_SHEET_ID), ""
@@ -88,14 +100,16 @@ def strip_json_block(answer: str) -> str:
     return _JSON_RE.sub("", answer or "").rstrip()
 
 def append_rows(rows: list[list[str]]) -> tuple[bool, str]:
-    """Append rows to RESULTS_TAB only. Returns (ok, honest message)."""
+    """Append screening rows to RESULTS_TAB of the net-net file only
+    (screening lives there since 18 Dec 2026; the main file keeps
+    thresholds and NCAV blocks). Returns (ok, honest message)."""
     if not rows:
         return False, "структурованих рядків у відповіді не знайдено"
-    from core.sheet_thresholds import _credentials_info, DEFAULT_SHEET_ID
+    from core.sheet_thresholds import _credentials_info
     info = _credentials_info()
     if info is None:
         return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
-    sheet_id = os.environ.get("BUFFETT_SHEET_ID", DEFAULT_SHEET_ID)
+    _, sheet_id, _ = resolve_sheet_file(NET_NET_FILE)
     try:
         from google.auth.transport.requests import Request
         from google.oauth2 import service_account
@@ -115,7 +129,8 @@ def append_rows(rows: list[list[str]]) -> tuple[bool, str]:
     except Exception as exc:
         logger.warning("gate-check sheet append failed: %s", exc)
         return False, str(exc)[:200]
-    return True, f"записано {len(rows)} рядків у вкладку «{RESULTS_TAB}»"
+    return True, (f"записано {len(rows)} рядків у вкладку «{RESULTS_TAB}» "
+                  f"файла «{NET_NET_FILE}»")
 
 def _numbered_rows(values) -> str:
     """Tab values as text, every line prefixed with its sheet row
@@ -135,13 +150,15 @@ def _numbered_rows(values) -> str:
 def read_rows(file=None, tab=None) -> tuple[bool, str]:
     """Read rows of a tab in an allowlisted file.
 
-    Defaults keep the old behaviour exactly: main file, RESULTS_TAB,
-    A1:I200. file="паперовий портфель" reads that file's «Аркуш1» wider
+    No file means the screening tab of the net-net file (where
+    «Відсів агента» lives), read wide A1:Z200 for its extra columns.
+    file="головна" reads the main file's RESULTS_TAB A1:I200 as before.
+    file="паперовий портфель" reads that file's «Аркуш1» wider
     (A1:Z200) so the journal columns past I are visible for verifying
     edits; an explicit tab is read wide too. Every line carries its
     real sheet row number. Returns (ok, text table
     or honest error); a file outside the allowlist is refused."""
-    name, sheet_id, error = resolve_sheet_file(file)
+    name, sheet_id, error = resolve_sheet_file(file or NET_NET_FILE)
     if error:
         return False, error
     if tab is not None and (not isinstance(tab, str) or not tab.strip()
@@ -149,7 +166,7 @@ def read_rows(file=None, tab=None) -> tuple[bool, str]:
         return False, "не вказано вкладку"
     tab = tab.strip() if isinstance(tab, str) and tab.strip() else (
         PAPER_TAB if name == PAPER_FILE else RESULTS_TAB)
-    wide = name == PAPER_FILE or tab != RESULTS_TAB
+    wide = name in (PAPER_FILE, NET_NET_FILE) or tab != RESULTS_TAB
     from core.sheet_thresholds import _credentials_info
     info = _credentials_info()
     if info is None:
