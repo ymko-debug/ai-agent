@@ -213,6 +213,8 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
         rev, _ = latest_duration(["Revenue"], tax)
         ocf_tags = ["CashFlowsFromUsedInOperatingActivities"]
         capex_tags = ["PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"]
+        sbc_tags = ["ExpenseFromSharebasedPaymentTransactionsWithEmployees",
+                    "AdjustmentsForSharebasedPayments"]
     else:
         ni, _ = latest_duration(["NetIncomeLoss"])
         eps, _ = latest_duration(["EarningsPerShareDiluted"])
@@ -222,6 +224,8 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
                     "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"]
         capex_tags = ["PaymentsToAcquirePropertyPlantAndEquipment",
                       "PaymentsToAcquireProductiveAssets"]
+        sbc_tags = ["ShareBasedCompensation",
+                    "AllocatedShareBasedCompensationExpense"]
     ocf, _ = latest_duration(ocf_tags, tax)
     capex, _ = latest_duration(capex_tags, tax)
     # FCF history: one bad/peak-capex year must not be the whole DCF
@@ -237,6 +241,61 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
     fcf_last = fcf_hist[-1]["fcf"] if fcf_hist else None
     fcf_base = (min(fcf_last, fcf_avg)
                 if fcf_last is not None and fcf_avg is not None else None)
+    # Earnings quality + SBC (21 Dec 2026): headline FCF overstates
+    # owner cash when staff are paid in shares — SBC is a real cost
+    # to owners, added back in OCF. Show FCF and FCF after SBC side
+    # by side; DCF cautious base after SBC is the lower of its last
+    # year and its average, same rule as FCF. Missing SBC stays
+    # missing, never zero. Cash conversion OCF/NI and accruals
+    # NI-OCF show whether profit is cash or paper.
+    sbc, _ = latest_duration(sbc_tags, tax)
+    sbc_hist = annual_series(sbc_tags, tax)
+    fcf_sbc_hist = [{"end": x["end"], "fcf": x["fcf"] - sbc_hist[x["end"]],
+                     "sbc": sbc_hist[x["end"]]}
+                    for x in fcf_hist if x["end"] in sbc_hist]
+    fcf_sbc_avg = (sum(x["fcf"] for x in fcf_sbc_hist) / len(fcf_sbc_hist)
+                   if fcf_sbc_hist else None)
+    fcf_sbc_last = fcf_sbc_hist[-1]["fcf"] if fcf_sbc_hist else None
+    fcf_sbc_base = (min(fcf_sbc_last, fcf_sbc_avg)
+                    if fcf_sbc_last is not None
+                    and fcf_sbc_avg is not None else None)
+    ta, _ = latest(tax, "Assets")
+    # Dilution: same shares tag series, latest vs ~1 year earlier.
+    # Prefer balance-sheet period ends (us-gaap/ifrs), cover counts
+    # (dei) only as fallback; never mix tags in one comparison.
+    dilution = None
+    for taxonomy, tag in (("us-gaap", "CommonStockSharesOutstanding"),
+                          ("ifrs-full", "NumberOfSharesOutstanding"),
+                          ("dei", "EntityCommonStockSharesOutstanding")):
+        units = facts.get(taxonomy, {}).get(tag, {}).get("units", {})
+        by_end = {}
+        for vals in units.values():
+            for v in vals:
+                if v.get("val") and v.get("end"):
+                    old = by_end.get(v["end"])
+                    if old is None or v.get("filed", "") > old.get("filed", ""):
+                        by_end[v["end"]] = v
+        if len(by_end) < 2:
+            continue
+        from datetime import date as _date
+        ends = sorted(by_end)
+        last_end = ends[-1]
+        try:
+            d_last = _date.fromisoformat(last_end)
+        except Exception:
+            continue
+        prior = [e for e in ends[:-1]
+                 if 300 <= (d_last - _date.fromisoformat(e)).days <= 430]
+        if not prior:
+            continue
+        pe = prior[-1]
+        cand = {"tag": f"{taxonomy}:{tag}", "end": last_end,
+                "shares": by_end[last_end]["val"], "prior_end": pe,
+                "prior_shares": by_end[pe]["val"]}
+        # Freshest series wins: SPOT ifrs shares stop in 2023 while
+        # dei cover counts are current (21 Dec 2026 live check).
+        if dilution is None or cand["end"] > dilution["end"]:
+            dilution = cand
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
             "net_income": ni.get("val"), "eps": eps.get("val"),
             "shares": sh.get("val"), "shares_tag": sh_tag,
@@ -251,6 +310,12 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
             "flow_form": ocf.get("form"), "flow_filed": ocf.get("filed"),
             "fcf_hist": fcf_hist, "fcf_avg": fcf_avg,
             "fcf_base": fcf_base,
+            "sbc": sbc.get("val"), "sbc_period":
+                (f"{sbc.get('start')}..{sbc.get('end')}"
+                 if sbc.get("start") else None),
+            "fcf_sbc_hist": fcf_sbc_hist, "fcf_sbc_avg": fcf_sbc_avg,
+            "fcf_sbc_base": fcf_sbc_base,
+            "total_assets": ta.get("val"), "dilution": dilution,
             "ifrs": ifrs,
             "source": "SEC EDGAR XBRL" + (" (IFRS, форма 20-F)" if ifrs else "")}
 
@@ -319,6 +384,71 @@ def company_financials(symbol: str) -> str:
             + (" Обережна база від'ємна: DCF з неї не має сенсу, "
                "скажи чесно, не рахуй цінність з від'ємного потоку."
                if d['fcf_base'] is not None and d['fcf_base'] <= 0 else ""))
+    # Earnings quality lines: only when SEC path supplied them
+    # (Japan dict has no such keys -> lines stay absent, honest).
+    if "sbc" in d:
+        if d.get("sbc") is not None and d.get("ocf") is not None \
+                and d.get("capex") is not None:
+            fcf_now = d["ocf"] - d["capex"]
+            lines.append(
+                f"Оплата акціями (SBC) {d['sbc']:.0f}, період "
+                f"{d.get('sbc_period')}. FCF після SBC = FCF - SBC = "
+                f"{fcf_now:.0f} - {d['sbc']:.0f} = {fcf_now - d['sbc']:.0f}. "
+                f"Покажи Руслані обидва FCF: звичайний і після SBC.")
+        else:
+            lines.append("Оплата акціями (SBC): нема даних у джерелі, "
+                         "FCF після SBC не рахую, не вигадуй і не бери нуль.")
+        shist = d.get("fcf_sbc_hist") or []
+        if shist:
+            svals = [x["fcf"] for x in shist]
+            lines.append(
+                "FCF після SBC по роках: "
+                + ", ".join(f"{x['end'][:4]}: {x['fcf']:.0f}"
+                            for x in shist)
+                + f". Середнє за {len(svals)} р. = "
+                f"({' + '.join(f'{v:.0f}' for v in svals)}) / {len(svals)} "
+                f"= {d['fcf_sbc_avg']:.0f}. Обережна база DCF після SBC "
+                f"= менше з останнього року і середнього = "
+                f"{d['fcf_sbc_base']:.0f}. DCF рахуй з обережної бази "
+                f"після SBC, звичайну базу теж назви, різницю покажи вголос."
+                + (" База після SBC від'ємна: DCF з неї не має сенсу, "
+                   "скажи чесно."
+                   if d['fcf_sbc_base'] is not None
+                   and d['fcf_sbc_base'] <= 0 else ""))
+        ni_v, ocf_v = d.get("net_income"), d.get("ocf")
+        if ni_v is not None and ocf_v is not None:
+            if ni_v > 0:
+                lines.append(
+                    f"Якість прибутку: перетворення в готівку = OCF / "
+                    f"чистий прибуток = {ocf_v:.0f} / {ni_v:.0f} = "
+                    f"{ocf_v / ni_v:.2f} (близько або вище 1 — прибуток "
+                    f"підкріплений готівкою, сильно нижче — папір).")
+            else:
+                lines.append(
+                    "Якість прибутку: чистий прибуток не додатний, "
+                    "перетворення OCF/прибуток не має сенсу, не рахую.")
+            acc = ni_v - ocf_v
+            line = (f"Нарахування (accruals) = чистий прибуток - OCF = "
+                    f"{ni_v:.0f} - {ocf_v:.0f} = {acc:.0f}")
+            if d.get("total_assets"):
+                line += (f"; до всіх активів = {acc:.0f} / "
+                         f"{d['total_assets']:.0f} = "
+                         f"{acc / d['total_assets']:.3f} "
+                         f"(велике додатне — прибуток випереджає готівку)")
+            lines.append(line + ".")
+        dil = d.get("dilution")
+        if dil:
+            chg = dil["shares"] - dil["prior_shares"]
+            lines.append(
+                f"Розмивання: акцій {dil['prior_shares']:.0f} на "
+                f"{dil['prior_end']} -> {dil['shares']:.0f} на "
+                f"{dil['end']} (тег {dil['tag']}); зміна = "
+                f"{chg:+.0f} = {chg / dil['prior_shares'] * 100:+.2f}% "
+                f"за рік (додатне — власника розмивають, від'ємне — "
+                f"викуп працює на власника).")
+        else:
+            lines.append("Розмивання: нема двох порівнянних дат акцій "
+                         "в одному тезі, зміну за рік не рахую.")
     lines.append(f"Джерело: {d['source']}; ціна Yahoo Finance")
     if ca and tl and sh and price:
         ncav = (ca - tl) / sh
