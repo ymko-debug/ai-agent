@@ -92,11 +92,15 @@ def special_events():
         logger.exception("special events read failed")
         return []
 
+def _all_events():
+    from core.index_events import stored_events
+    return EVENTS + special_events() + stored_events()
+
 def due_reminders(today=None, events=None, sent=None):
     today = today or date.today()
     sent = _state(_SENT_KEY) if sent is None else sent
     out = []
-    for e in (EVENTS + special_events()) if events is None else events:
+    for e in _all_events() if events is None else events:
         try:
             when = date.fromisoformat(e["date"])
         except (KeyError, ValueError):
@@ -137,11 +141,15 @@ def _record_result(e, today):
         _http("PUT", f"https://sheets.googleapis.com/v4/spreadsheets/"
                      f"{sheet_id}/values/{rng}?valueInputOption=USER_ENTERED",
               token, {"values": [HEADER]})
+    before = e.get("price_before")
+    change = ((float(price) - before) / before * 100
+              if price and before else "нема даних")
     row = [e["date"], e["company"], e["ticker"], e["event"], e["impact"],
-           "нема даних", float(price) if price else "нема даних",
-           "нема даних",
-           "зміна % = (ціна після − ціна до) / ціна до × 100; "
-           "ціну до не зафіксовано автоматично",
+           before if before else "нема даних",
+           float(price) if price else "нема даних", change,
+           "зміна % = (ціна після − ціна до) / ціна до × 100"
+           + (f" = ({price} − {before}) / {before} × 100" if price and before
+              else "; ціну до не зафіксовано автоматично"),
            e["source"], today.isoformat()]
     rng = quote(f"{TAB}!A1:K1", safe="")
     _http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
@@ -154,12 +162,19 @@ def event_section(today=None):
     """Nightly hook: reminders before, result record after. '' if quiet."""
     today = today or date.today()
     parts = []
+    try:
+        from core.index_events import weekly_check
+        weekly = weekly_check(today)
+        if weekly:
+            parts.append(weekly)
+    except Exception:
+        logger.exception("index weekly check failed")
     reminders = due_reminders(today)
     if reminders:
         parts.append(reminder_text(reminders))
         _save(_SENT_KEY, _state(_SENT_KEY) | {e["key"] for e in reminders})
     done = _state(_DONE_KEY)
-    for e in EVENTS + special_events():
+    for e in _all_events():
         try:
             when = date.fromisoformat(e["date"])
         except (KeyError, ValueError):

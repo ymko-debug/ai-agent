@@ -1,0 +1,163 @@
+"""Index-inclusion monitoring: public announcements only.
+
+Best practice (Ruslana, 22 Dec 2026): funds must buy additions and sell
+deletions by a known effective date. We record only PUBLIC announced
+changes (never nonpublic info), remind BEFORE the effective date, and
+afterwards append price before/after to «Події — результат» so the
+strategy is scored honestly. No buy verdict.
+
+Calendars: Russell reconstitution June; Nasdaq-100 December;
+MSCI reviews Feb/May/Aug/Nov; S&P 500 changes any time.
+Weekly check (Monday nightly): Tavily search per index, LLM extracts
+structured JSON from snippets only, deduped in corememory.
+"""
+from __future__ import annotations
+import json, logging, re
+from datetime import date, timedelta
+logger = logging.getLogger(__name__)
+_NS, _KEY, _CHECK_KEY = "index_events", "announced", "last_weekly_check"
+INDEXES = [
+    ("Russell", "Russell 1000 2000 annual reconstitution additions deletions announced effective date"),
+    ("Nasdaq-100", "Nasdaq-100 reconstitution additions removals announced effective date"),
+    ("S&P 500", "S&P 500 index changes addition deletion announced effective date"),
+    ("MSCI", "MSCI index review additions deletions announced effective date"),
+]
+REVIEW_MONTHS = {"Russell": {6}, "Nasdaq-100": {12},
+                 "MSCI": {2, 5, 8, 11}, "S&P 500": set(range(1, 13))}
+
+def _load(key, default):
+    try:
+        from core.db import get_core_memory
+        for row in get_core_memory(_NS):
+            if row.get("key") == key:
+                return json.loads(row["value"])
+    except Exception:
+        logger.exception("index events state unreadable")
+    return default
+
+def _save(key, value):
+    try:
+        from core.db import update_core_memory
+        update_core_memory(_NS, key, json.dumps(value, ensure_ascii=False),
+                           source="index_events", confidence=1.0)
+    except Exception:
+        logger.exception("index events state write failed")
+
+def stored_events():
+    """Announced index changes as calendar events (future effective)."""
+    out = []
+    for e in _load(_KEY, []):
+        action = "входить в індекс" if e.get("action") == "addition" else "виходить з індексу"
+        impact = ("вимушений попит фондів до дати включення; після дати попит зникає"
+                  if e.get("action") == "addition" else
+                  "вимушений продаж фондів до дати виключення; після дати тиск зникає")
+        if e.get("forced_buying"):
+            impact += f"; оцінка потоків з джерела: {e['forced_buying']}"
+        out.append({"date": e["effective_date"], "company": e["company"],
+                    "ticker": e["ticker"],
+                    "event": f"{e['index']}: {action} (оголошено {e.get('announcement_date','?')})",
+                    "impact": impact, "source": e.get("source", ""),
+                    "price_before": e.get("price_before")})
+    return out
+
+def parse_extracted(text):
+    m = re.search(r"\[.*\]", text or "", re.S)
+    if not m:
+        return []
+    try:
+        rows = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        try:
+            eff = date.fromisoformat(str(r["effective_date"])[:10])
+            ann = date.fromisoformat(str(r["announcement_date"])[:10])
+        except (KeyError, ValueError):
+            continue
+        if r.get("action") not in ("addition", "deletion") or not r.get("ticker"):
+            continue
+        out.append({"index": str(r.get("index", "")), "company": str(r.get("company", "")),
+                    "ticker": str(r["ticker"]).upper(), "action": r["action"],
+                    "announcement_date": ann.isoformat(),
+                    "effective_date": eff.isoformat(),
+                    "forced_buying": str(r.get("forced_buying", "")),
+                    "source": str(r.get("source", ""))})
+    return out
+
+def merge_new(existing, new, today):
+    seen = {(e["index"], e["ticker"], e["effective_date"]) for e in existing}
+    added = []
+    for e in new:
+        key = (e["index"], e["ticker"], e["effective_date"])
+        # Only future effective dates help Ruslana act before the event.
+        if key not in seen and date.fromisoformat(e["effective_date"]) >= today:
+            existing.append(e); seen.add(key); added.append(e)
+    # Prune long-past events, keep recent for result recording.
+    existing = [e for e in existing
+                if date.fromisoformat(e["effective_date"]) >= today - timedelta(days=7)]
+    return existing, added
+
+def weekly_check(today=None, search=None, llm=None):
+    """Monday: search public announcements, extract, store. Returns text."""
+    today = today or date.today()
+    if today.weekday() != 0:
+        return ""
+    if _load(_CHECK_KEY, "") == today.isoformat():
+        return ""
+    if search is None:
+        from core.search import search_web as search
+    blocks = []
+    for name, query in INDEXES:
+        # Search review indexes near their window; S&P 500 always.
+        if today.month not in REVIEW_MONTHS[name] and \
+           (today.month % 12) + 1 not in REVIEW_MONTHS[name]:
+            continue
+        try:
+            result = search(f"{query} {today.year}", max_results=4)
+        except Exception:
+            logger.exception("index search failed %s", name)
+            result = None
+        if result:
+            blocks.append(f"### {name}\n{result}")
+    _save(_CHECK_KEY, today.isoformat())
+    if not blocks:
+        return ""
+    if llm is None:
+        from core.llm import route_llm as llm
+    prompt = (
+        f"Сьогодні {today.isoformat()}. З результатів пошуку витягни ТІЛЬКИ "
+        "публічно оголошені зміни індексів з майбутньою датою набуття чинності. "
+        "Нічого не вигадуй; якщо дати або тікера нема в тексті — пропускай. "
+        "Відповідь ТІЛЬКИ JSON-масив об'єктів: index, company, ticker, "
+        "action (addition/deletion), announcement_date (YYYY-MM-DD), "
+        "effective_date (YYYY-MM-DD), forced_buying (оцінка потоків ТІЛЬКИ "
+        "якщо є в джерелі, інакше \"\"), source (URL). Порожній масив, якщо нема.\n\n"
+        + "\n\n".join(blocks))
+    try:
+        answer, _provider = llm(
+            [{"role": "system", "content": "Витягуєш факти тільки з наданого тексту."},
+             {"role": "user", "content": prompt}], task_type="general")
+    except Exception:
+        logger.exception("index extraction failed")
+        return ""
+    existing, added = merge_new(_load(_KEY, []), parse_extracted(answer), today)
+    # Capture price at discovery = honest 'before' for later scoring.
+    for e in added:
+        try:
+            from core.financials import _price
+            price, _ccy = _price(e["ticker"])
+            e["price_before"] = float(price) if price else None
+        except Exception:
+            e["price_before"] = None
+    _save(_KEY, existing)
+    if not added:
+        return ""
+    lines = ["📅 Нові оголошені зміни індексів (публічні джерела):"]
+    for e in added:
+        lines.append(f"• {e['index']}: {e['company']} ({e['ticker']}) "
+                     f"{'входить' if e['action']=='addition' else 'виходить'}, "
+                     f"оголошено {e['announcement_date']}, чинність "
+                     f"{e['effective_date']}. Джерело: {e['source']}")
+    lines.append("Нагадаю за 2 і 1 день до дати. Це календар потоків, не рекомендація купувати.")
+    return "\n".join(lines)
