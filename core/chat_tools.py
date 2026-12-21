@@ -61,6 +61,9 @@ TOOLS = [
  {"type":"function","function":{"name":"screen_companies",
   "description":"Screen Japanese listed companies for net-net candidates via EDINET DB screener (net_cash_ratio = NCAV / market cap; >=1 price below NCAV, >=1.5 Graham buy zone). Returns candidates; verify each with company_financials at live price before recording.",
   "parameters":{"type":"object","properties":{"min_ratio":{"type":"number"}},"required":[]}}},
+ {"type":"function","function":{"name":"screen_us_companies",
+  "description":"Screen US listed companies for net-net candidates via free SEC EDGAR frames (bulk XBRL, no key): gates in code NCAV>0, profitable last full year, then live Yahoo price with price/NCAV<=1. Returns candidates with formula shown; verdict is only observe, never buy from a screener. Verify each with company_financials (ADS ratio, currency, balance date) before recording with record_screening_result verdict спостерігати.",
+  "parameters":{"type":"object","properties":{"limit":{"type":"integer"}},"required":[]}}},
  {"type":"function","function":{"name":"record_ncav_candidate",
   "description":"Insert a net-net candidate block into its country section of the main NCAV tab (Аркуш1), creating the section if needed. Only for companies that passed screening: price/NCAV computed from official figures, not loss-making. Amounts in millions, same currency as price. Always fill business (what it does / how it earns, plain words) and conclusion.",
   "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"price":{"type":"number"},"shares_m":{"type":"number"},"current_assets_m":{"type":"number"},"total_liabilities_m":{"type":"number"},"source":{"type":"string"},"price_date":{"type":"string","description":"date of the price, YYYY-MM-DD"},"note":{"type":"string"},"business":{"type":"string"},"conclusion":{"type":"string"}},"required":["company","ticker","price","shares_m","current_assets_m","total_liabilities_m","source","price_date","business","conclusion"]}}},
@@ -231,6 +234,9 @@ def _run_inner(name: str, args: dict) -> str:
                     ("name","company_name","code","ticker","net_cash_ratio","market_cap") if it.get(k) is not None}
                 lines.append(str(picked) if picked else str(it)[:400])
             return "\n".join(lines)
+        if name == "screen_us_companies":
+            from core.us_netnet import screen_us_netnet
+            return screen_us_netnet(limit=int(args.get("limit") or 25))
         if name == "record_ncav_candidate":
             # Guard (case 8): a number without source or price date
             # never reaches the sheet.
