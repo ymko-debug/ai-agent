@@ -137,3 +137,24 @@ def test_varied_calls_may_use_more_than_six_rounds():
             [{"role": "user", "content": "довге завдання"}],
             lanes=LANES[:1])
     assert answer == "Готово після восьми."
+
+
+def test_every_write_tool_passes_claim_guard_on_success():
+    # 21 Dec 2026: record_special_situation wrote the SPWH row, but the
+    # guard's own stale list did not know the tool and rejected the
+    # true "записано". One registry in chat_tools now; this test fails
+    # when a new write-looking tool is added without registering it.
+    from core.chat_tools import TOOLS, WRITE_TOOLS
+    from core.runner import _claim_is_false, _WRITE_TOOLS
+    assert _WRITE_TOOLS is WRITE_TOOLS
+    names = {t["function"]["name"] for t in TOOLS}
+    write_looking = {n for n in names if n.startswith(
+        ("record_", "write_", "edit_", "move_", "delete_", "add_"))}
+    write_looking.add("check_special_spreads")  # refreshes rows in place
+    assert write_looking <= WRITE_TOOLS, write_looking - WRITE_TOOLS
+    for name in sorted(WRITE_TOOLS):
+        ok = [{"name": name, "result": "Записано і перевірено перечитуванням"}]
+        assert not _claim_is_false("Записано SPWH.", ok), name
+        failed = [{"name": name, "result": "запис НЕ підтвердився"}]
+        assert _claim_is_false("Записано SPWH.", failed), name
+    assert _claim_is_false("Записано SPWH.", [])

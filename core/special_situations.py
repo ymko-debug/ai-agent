@@ -189,12 +189,14 @@ def build_row(args, today=None):
     if math is None:
         return None, "нема ціни угоди або ціни ринку — спред не порахувати"
     day = (today or date.today()).isoformat()
+    # Numbers stay numbers: as text with USER_ENTERED, Sheets parsed
+    # deal price 3.05 as the date-like "03.05" (21 Dec 2026, SPWH row).
     return [day, str(args.get("company", "")), str(args.get("ticker", "")),
-            str(args.get("event_type", "")), str(args["deal_price"]),
-            str(args["market_price"]), str(args.get("price_date", day)),
-            f"{math['spread_pct']:.1f}", math["formula"],
+            str(args.get("event_type", "")), float(args["deal_price"]),
+            float(args["market_price"]), str(args.get("price_date", day)),
+            round(math["spread_pct"], 1), math["formula"],
             str(args.get("closing_date", "") or "нема даних"),
-            f"{math['annualized_pct']:.1f}"
+            round(math["annualized_pct"], 1)
             if math["annualized_pct"] is not None else "нема даних",
             str(args.get("risk", "")), str(args.get("source", "")), day], ""
 
@@ -215,7 +217,7 @@ def record_special_situation(args) -> tuple[bool, str]:
         rng = quote(f"{TAB}!A1:N1", safe="")
         _http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
                       f"{sheet_id}/values/{rng}:append"
-                      f"?valueInputOption=USER_ENTERED"
+                      f"?valueInputOption=RAW"
                       f"&insertDataOption=INSERT_ROWS", token,
               {"values": [row]})
         rng = quote(f"{TAB}!A1:N200", safe="")
@@ -229,7 +231,7 @@ def record_special_situation(args) -> tuple[bool, str]:
         logger.warning("special situation record failed: %s", e)
         return False, str(e)[:200]
     return True, (f"Записано у вкладку «{TAB}» і перевірено перечитуванням: "
-                  f"{row[1]} ({row[2]}), спред {row[7]}%, "
+                  f"{row[1]} ({row[2]}), спред {row[7]:.1f}%, "
                   f"річна дохідність {row[10]}. {row[8]}")
 
 def weekly_due(today=None):
@@ -263,9 +265,13 @@ def check_special_spreads(today=None) -> str:
         if not math:
             lines.append(f"{v[1]} ({ticker}): ціну не отримав, рядок не чіпав")
             continue
-        v[5], v[6] = str(price), day.isoformat()
-        v[7], v[8] = f"{math['spread_pct']:.1f}", math["formula"]
-        v[10] = (f"{math['annualized_pct']:.1f}"
+        try:
+            v[4] = float(str(deal).replace(",", "."))
+        except ValueError:
+            pass  # unparseable deal cell: leave as read, spread uses math
+        v[5], v[6] = float(price), day.isoformat()
+        v[7], v[8] = round(math["spread_pct"], 1), math["formula"]
+        v[10] = (round(math["annualized_pct"], 1)
                  if math["annualized_pct"] is not None else "нема даних")
         v[13] = day.isoformat()
         updates.append({"range": f"{TAB}!A{i}:N{i}", "values": [v[:14]]})
@@ -276,7 +282,7 @@ def check_special_spreads(today=None) -> str:
         try:
             _http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
                           f"{sheet_id}/values:batchUpdate", token,
-                  {"valueInputOption": "USER_ENTERED", "data": updates})
+                  {"valueInputOption": "RAW", "data": updates})
         except Exception as e:
             return ("Спред пораховано, але запис у вкладку не вдався: "
                     f"{str(e)[:150]}\n" + "\n".join(lines))

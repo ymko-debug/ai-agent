@@ -32,9 +32,8 @@ from core.run_log import record_run
 MAX_ROUNDS = 12
 MAX_IDENTICAL_ROUNDS = 3
 
-_WRITE_TOOLS = {"record_screening_result", "record_ncav_candidate",
-                "edit_sheet", "move_ncav_block", "delete_memory",
-                "write_note", "write_skill", "add_correction"}
+# One registry, in chat_tools beside TOOLS — never a second copy here.
+from core.chat_tools import WRITE_TOOLS as _WRITE_TOOLS
 _CLAIM_RE = re.compile(
     r"(записал[аи]|записано|записав|видалил[аи]|видалено|пересунул[аи]|"
     r"пересунуто|оновил[аи] таблиц|готово, записано)", re.IGNORECASE)

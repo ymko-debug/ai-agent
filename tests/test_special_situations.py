@@ -38,7 +38,11 @@ def test_build_row_and_guards():
         "event_type": "поглинання", "deal_price": 3.05, "market_price": 2.805,
         "closing_date": "2027-04-14", "risk": "антимонопольний",
         "source": "SEC 8-K 2026-12-14"}, today=date(2026, 12, 15))
-    assert err == "" and row[7] == "8.7"
+    assert err == "" and row[7] == 8.7
+    # Prices/spread are numbers, not text: text "3.05" was parsed by
+    # Sheets as date-like "03.05" in the live SPWH row, 21 Dec 2026.
+    assert row[4] == 3.05 and row[5] == 2.805
+    assert isinstance(row[10], float)
     ok, msg = record_special_situation({"company": "X", "ticker": "X",
         "deal_price": 1, "market_price": 1})
     assert not ok and "джерела" in msg

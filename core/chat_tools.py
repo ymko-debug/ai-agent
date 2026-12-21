@@ -96,6 +96,19 @@ TOOLS = [
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
 ]
 
+# Single registry of every tool that writes (sheet, memory, notes,
+# skills, corrections). The runner's false-claim guard reads THIS set:
+# a new write tool added to TOOLS must be added here too, or a true
+# "записано" after it is rejected as invented (21 Dec 2026:
+# record_special_situation wrote the SPWH row, guard said it had not;
+# record_company_case and check_special_spreads were missing too).
+# tests/test_runner.py fails if a write-looking tool is absent here.
+WRITE_TOOLS = {"record_screening_result", "record_ncav_candidate",
+               "record_company_case", "record_special_situation",
+               "check_special_spreads", "edit_sheet", "move_ncav_block",
+               "delete_memory", "write_note", "write_skill",
+               "add_correction"}
+
 def _run(name: str, args: dict) -> str:
     result = _run_inner(name, args)
     from core.tool_log import log_tool
