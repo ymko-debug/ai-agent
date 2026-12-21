@@ -97,8 +97,12 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
             pool = vals
             if not pool:
                 continue
-            v = max(pool, key=lambda x: x.get("end", ""))
-            if v.get("end", "") > best.get("end", ""):
+            # Latest end; on a tie the latest filing wins (restatements
+            # and comparative columns repeat the same period end).
+            v = max(pool, key=lambda x: (x.get("end", ""),
+                                         x.get("filed", "")))
+            if (v.get("end", ""), v.get("filed", "")) > \
+                    (best.get("end", ""), best.get("filed", "")):
                 best, best_unit = v, unit
         return best, best_unit
     def latest_duration(tags):
@@ -127,9 +131,35 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
         return best, best_unit
     ca, ca_unit = latest("us-gaap", "AssetsCurrent")
     tl, tl_unit = latest("us-gaap", "Liabilities")
-    sh, _ = latest("dei", "EntityCommonStockSharesOutstanding")
-    # Never weighted-average shares for NCAV: that field is for EPS.
-    # No shares-outstanding fact -> shares None, reported honestly.
+    # Shares outstanding, priority order, first hit wins — tags are
+    # never summed: dei cover count and us-gaap balance-sheet count
+    # describe the same shares (all classes together in companyfacts,
+    # which carries undimensioned totals), so adding them, or adding
+    # Issued to Outstanding, double-counts. Coinbase (21 Dec 2026)
+    # has no dei tag in companyfacts at all — its Class A/B cover
+    # counts are dimensional — but us-gaap CommonStockSharesOutstanding
+    # gives the total. Never weighted-average shares for NCAV: that
+    # field is for EPS. No fact -> shares None, reported honestly.
+    sh, sh_tag = {}, None
+    for taxonomy, tag in (("dei", "EntityCommonStockSharesOutstanding"),
+                          ("us-gaap", "CommonStockSharesOutstanding")):
+        cand, _ = latest(taxonomy, tag)
+        if cand.get("val"):
+            sh, sh_tag = cand, f"{taxonomy}:{tag}"
+            break
+    if not sh:
+        issued, _ = latest("us-gaap", "CommonStockSharesIssued")
+        if issued.get("val"):
+            treasury, _ = latest("us-gaap", "TreasuryStockShares")
+            # Issued includes treasury shares; subtract only a treasury
+            # count for the same period end, else the mix is false.
+            if treasury.get("val") and \
+                    treasury.get("end") == issued.get("end"):
+                sh = {**issued, "val": issued["val"] - treasury["val"]}
+                sh_tag = ("us-gaap:CommonStockSharesIssued"
+                          "-TreasuryStockShares")
+            elif not treasury.get("val"):
+                sh, sh_tag = issued, "us-gaap:CommonStockSharesIssued"
     ni, _ = latest_duration(["NetIncomeLoss"])
     eps, _ = latest_duration(["EarningsPerShareDiluted"])
     rev, _ = latest_duration(["RevenueFromContractWithCustomerExcludingAssessedTax",
@@ -140,7 +170,9 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
                                 "PaymentsToAcquireProductiveAssets"])
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
             "net_income": ni.get("val"), "eps": eps.get("val"),
-            "shares": sh.get("val"), "period": ca.get("end"),
+            "shares": sh.get("val"), "shares_tag": sh_tag,
+            "shares_period": sh.get("end"), "shares_form": sh.get("form"),
+            "shares_filed": sh.get("filed"), "period": ca.get("end"),
             "balance_currency": ca_unit if ca_unit == tl_unit else None,
             "form": ca.get("form"), "filed": ca.get("filed"),
             "revenue": rev.get("val"), "ocf": ocf.get("val"),
@@ -177,7 +209,11 @@ def company_financials(symbol: str) -> str:
              + (f", форма {d.get('form')}, подано {d.get('filed')}"
                 if d.get('form') else "")
              + f", валюта балансу {bal_ccy}: "
-             f"оборотні активи {ca}, усі зобов'язання {tl}, акцій {sh}",
+             f"оборотні активи {ca}, усі зобов'язання {tl}, акцій {sh}"
+             + (f" (тег {d['shares_tag']}, дата {d.get('shares_period')}"
+                f", форма {d.get('shares_form')}"
+                f", подано {d.get('shares_filed')})"
+                if d.get('shares_tag') else ""),
              f"Чистий прибуток {d.get('net_income')}, EPS {d.get('eps')}",
              f"Виручка {d.get('revenue')}, період потоків {d.get('flow_period')}"
              + (f", форма {d.get('flow_form')}, подано {d.get('flow_filed')}"
