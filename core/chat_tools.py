@@ -29,6 +29,9 @@ TOOLS = [
  {"type":"function","function":{"name":"company_financials",
   "description":"Balance sheet for NCAV plus cash flow for DCF: current assets, total liabilities, shares, price, NCAV per share, revenue, operating cash flow (OCF), capex, free cash flow FCF = OCF - capex, latest period and filing date. Japan tickers like 2193.T via EDINET DB, US tickers via SEC EDGAR. Use this instead of web search for financial numbers.",
   "parameters":{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}}},
+ {"type":"function","function":{"name":"europe_financials",
+  "description":"European company annual-report financials from ESEF via filings.xbrl.org (free, no key): balance, revenue, net income, operating cash flow (OCF), capex, free cash flow FCF = OCF - capex, period and publication date. Lookup by company NAME or LEI, never ticker. Annual reports only, repository incomplete, Germany absent. A concept the company did not tag is explicitly missing, never zero; repeat that honestly. Use for European companies instead of web search for financial numbers.",
+  "parameters":{"type":"object","properties":{"query":{"type":"string","description":"company name or LEI"}},"required":["query"]}}},
  {"type":"function","function":{"name":"price_history",
   "description":"Price history and dividends for ONE ticker WITH exchange suffix (e.g. LULU, 2193.T, 1999.F for SAITA Fukuoka, 5979.N Nagoya): last close with date, min/max over 1y and 2y with dates, dividends (date, amount per share; empty list means none paid), splits, trading days, source and request time. Yahoo Finance chart range=2y; closes are split-adjusted by Yahoo. Use when Ruslana asks how a price moved over a year/two, its range, or dividend history. No data is an explicit error, never zeros; stale last close carries a warning, repeat it.",
   "parameters":{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}}},
@@ -128,6 +131,9 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "company_financials":
             from core.financials import company_financials
             return company_financials(str(args.get("symbol", "")))
+        if name == "europe_financials":
+            from core.europe_financials import europe_financials
+            return europe_financials(str(args.get("query", "")))
         if name == "price_history":
             from core.price_history import price_history
             return price_history(str(args.get("symbol", "")))
