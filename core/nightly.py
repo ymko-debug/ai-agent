@@ -183,13 +183,22 @@ def _special_section() -> str:
         logger.exception("nightly special situations failed")
         return "📐 Перевірка спредів особливих ситуацій цієї ночі не вдалася."
 
+def _event_section() -> str:
+    """Event calendar: reminder 1-2 days before, result after."""
+    try:
+        from core.event_calendar import event_section
+        return event_section(today=_vienna_date())
+    except Exception:
+        logger.exception("nightly event calendar failed")
+        return "📅 Календар подій цієї ночі не спрацював."
+
 def run_nightly() -> dict:
     if _already_completed_today():
         logger.info("nightly already completed today (Vienna date); "
                     "backup run skipped")
         return {"sent": False, "skipped": True,
                 "text": "Нічна робота вже виконана; запасний запуск пропущено."}
-    sections = [s for s in (_price_section(), _memory_section(),
+    sections = [s for s in (_event_section(), _price_section(), _memory_section(),
                             _corrections_section(), _netnet_section(), _special_section()) if s]
     text = "\n\n".join(sections) if sections else "🌙 Нічна перевірка: усе спокійно."
     sent = False
