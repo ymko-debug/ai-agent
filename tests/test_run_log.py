@@ -88,3 +88,28 @@ def test_log_failure_never_raises(fake_db, monkeypatch):
     monkeypatch.setattr(db, "update_core_memory",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
     mod.record_run(_entry())  # must not raise
+
+
+def test_checkpoint_is_persisted_and_shown(fake_db):
+    mod, store = fake_db
+    e = _entry()
+    e.update({
+        "route": "analytical", "max_rounds": 30,
+        "checkpoint": {
+            "reason": "ліміт кроків", "route": "analytical",
+            "max_rounds": 30, "task": "заповни пропуски",
+            "tools_grouped": {"company_financials": 22, "edit_sheet": 3},
+            "confirmed_writes": [{
+                "name": "edit_sheet",
+                "result": "Записано і перевірено перечитуванням"}],
+            "unconfirmed_writes": [],
+            "continuation": "Продовжуй з чекпоінта",
+        },
+    })
+    mod.record_run(e)
+    assert "company_financials" in str(store)
+    assert "Продовжуй з чекпоінта" in str(store)
+    out = mod.handle_run_log_command("журнал запусків 1")
+    assert "Чекпоінт: ліміт кроків" in out["answer"]
+    assert "company_financials×22" in out["answer"]
+    assert "Підтверджений запис edit_sheet" in out["answer"]

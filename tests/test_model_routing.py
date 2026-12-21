@@ -68,6 +68,15 @@ def test_analytical_examples_from_her_practice():
         assert classify_task(text) == "analytical", text
 
 
+def test_batch_sheet_work_and_checkpoint_are_analytical():
+    # The 21 Dec batch that hit the 12-round fast limit.
+    assert classify_task(
+        "Заповнюй пропуски у вкладці Відсів агента партіями, "
+        "перші десять японських рядків") == "analytical"
+    assert classify_task(
+        "Продовжуй з чекпоінта і заверши решту задачі") == "analytical"
+
+
 def test_long_task_is_analytical_and_speed_word_overrides():
     assert classify_task("зроби " + "дуже докладно " * 80) == "analytical"
     assert classify_task("Проаналізуй швидко, одним рядком") == "fast"

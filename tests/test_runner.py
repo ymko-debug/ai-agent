@@ -54,16 +54,35 @@ def test_both_models_fail_honest_answer_not_empty():
     assert "не відповіли" in answer
 
 
-def test_step_limit_stops_and_reports_honestly():
-    looping = _client(*[_msg(tool_calls=[_tool_call()])] * 10)
-    with patch("core.runner._client_for", return_value=looping), \
-         patch("core.chat_tools._run", return_value="ціни ok"), \
-         patch("core.runner.record_run"):
+def test_step_limit_stops_and_reports_checkpoint():
+    msgs = [_msg(tool_calls=[_tool_call(
+        "company_financials", '{"n": %d}' % i)]) for i in range(2)]
+    msgs.append(_msg(tool_calls=[_tool_call("edit_sheet", "{}")]))
+    client = _client(*msgs)
+    results = ["фінанси ok", "фінанси ok",
+               "Записано і перевірено перечитуванням: рядки 7-11"]
+    with patch("core.runner._client_for", return_value=client), \
+         patch("core.chat_tools._run", side_effect=results), \
+         patch("core.runner.record_run") as rec:
         answer, provider = run_conversation(
-            [{"role": "user", "content": "ціни"}], lanes=LANES[:1],
-            max_rounds=3)
-    assert "ліміт" in answer.lower()
-    assert "check_prices" in answer
+            [{"role": "user", "content": "заповни пропуски партією"}],
+            lanes=LANES[:1], max_rounds=3)
+    assert "ліміт кроків" in answer.lower()
+    assert "company_financials×2" in answer
+    assert "edit_sheet×1" in answer
+    assert "Підтверджені результатами інструментів записи" in answer
+    assert "рядки 7-11" in answer
+    assert "задача не вважається завершеною" in answer
+    assert "Що лишилося: невідомо" in answer
+    assert "Продовжуй з чекпоінта" in answer
+    assert "не повторюй підтверджені записи" in answer
+    (entry,) = rec.call_args.args
+    checkpoint = entry["checkpoint"]
+    assert checkpoint["max_rounds"] == 3
+    assert checkpoint["tools_grouped"] == {
+        "company_financials": 2, "edit_sheet": 1}
+    assert checkpoint["confirmed_writes"][0]["name"] == "edit_sheet"
+    assert "Продовжуй з чекпоінта" in checkpoint["continuation"]
 
 
 def test_text_tool_call_executed_once_markup_hidden():
@@ -109,10 +128,51 @@ def test_run_is_logged_with_input_tools_and_result():
 
 
 
-def test_max_rounds_is_twelve():
-    # OpenAI SDK default 10, task agents 8-15; 6 hit real tasks 17 Dec.
-    from core.runner import MAX_ROUNDS
-    assert MAX_ROUNDS == 12
+def test_max_rounds_by_route():
+    # Fast keeps the 17 Dec limit; analytical batch work hit 12 while
+    # progressing on 21 Dec, so only that route gets 30.
+    from core.runner import (MAX_ROUNDS, MAX_ROUNDS_ANALYTICAL,
+                             MAX_ROUNDS_FAST, max_rounds_for)
+    assert MAX_ROUNDS_FAST == 12
+    assert MAX_ROUNDS_ANALYTICAL == 30
+    assert MAX_ROUNDS == MAX_ROUNDS_FAST
+    assert max_rounds_for("fast") == 12
+    assert max_rounds_for("analytical") == 30
+
+
+def test_analytical_task_may_use_more_than_twelve_rounds():
+    msgs = [_msg(tool_calls=[_tool_call(args='{"n": %d}' % i)])
+            for i in range(13)] + [_msg(content="Готово після 13.")]
+    client = _client(*msgs)
+    with patch("core.runner._client_for", return_value=client), \
+         patch("core.chat_tools._run", return_value="ok"), \
+         patch("core.runner.record_run") as rec:
+        answer, _ = run_conversation(
+            [{"role": "user",
+              "content": "Проаналізуй компанії партією з висновком"}],
+            lanes=LANES[:1])
+    assert answer == "Готово після 13."
+    (entry,) = rec.call_args.args
+    assert entry["route"] == "analytical"
+    assert entry["max_rounds"] == 30
+
+
+def test_fast_task_still_stops_at_twelve_rounds():
+    msgs = [_msg(tool_calls=[_tool_call(args='{"n": %d}' % i)])
+            for i in range(12)]
+    client = _client(*msgs)
+    with patch("core.runner._client_for", return_value=client), \
+         patch("core.chat_tools._run", return_value="ok") as run, \
+         patch("core.runner.record_run") as rec:
+        answer, _ = run_conversation(
+            [{"role": "user", "content": "ціни"}], lanes=LANES[:1])
+    assert "ліміт кроків (12 раундів" in answer
+    assert "check_prices×12" in answer
+    assert run.call_count == 12
+    (entry,) = rec.call_args.args
+    assert entry["route"] == "fast"
+    assert entry["max_rounds"] == 12
+    assert entry["checkpoint"]["tools_grouped"] == {"check_prices": 12}
 
 
 def test_identical_calls_stop_early_without_progress():
@@ -123,6 +183,8 @@ def test_identical_calls_stop_early_without_progress():
         answer, _ = run_conversation(
             [{"role": "user", "content": "ціни"}], lanes=LANES[:1])
     assert "повторів" in answer
+    assert "check_prices×2" in answer
+    assert "Продовжуй з чекпоінта" in answer
     assert run.call_count == 2   # third identical call never executes
 
 

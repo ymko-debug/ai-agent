@@ -27,9 +27,14 @@ from core.run_log import record_run
 
 # OpenAI Agents SDK default is 10 turns; their guidance for task
 # agents is 8-15. 6 was below that and real tasks (read sheet, check,
-# edit, re-read, report) hit it on 2026-12-17. 12 with a no-progress
-# stop below: identical consecutive tool rounds end the run early.
-MAX_ROUNDS = 12
+# edit, re-read, report) hit it on 2026-12-17. Fast chat keeps 12.
+# Analytical batch work (many companies: financials, search, write,
+# re-read, report) hit 12 on 2026-12-21 while still making progress,
+# so it gets 30. The no-progress stop below still ends identical
+# consecutive tool rounds early in both cases.
+MAX_ROUNDS_FAST = 12
+MAX_ROUNDS_ANALYTICAL = 30
+MAX_ROUNDS = MAX_ROUNDS_FAST  # compatibility for existing imports
 MAX_IDENTICAL_ROUNDS = 3
 
 # One registry, in chat_tools beside TOOLS — never a second copy here.
@@ -67,6 +72,11 @@ _ANALYTICAL_RE = re.compile(
     r"підсумок (документ|текст|звіт)|висновок про компан|оціни компан|"
     r"чи варто купувати|повторн[^.]{0,40}помил|помил[^.]{0,40}журнал|"
     r"глибоко|детально|ретельно|ґрунтовно|"
+    # Batch sheet work and checkpoint continuation are multi-step
+    # analysis even when the instruction is short (21 Dec batch hit
+    # the fast limit while progressing through 11 companies).
+    r"парті(єю|ями)|заповн[^.]{0,60}(пропуск|вкладк|таблиц|рядк)|"
+    r"чекпоінт|для кожн(ої|ого) компан|"
     r"analy[sz]e|compare|comparison|duplicates)",
     re.IGNORECASE)
 # A long task description is usually multi-step analysis, not chat.
@@ -111,6 +121,80 @@ def default_lanes() -> list:
     return lanes_for("fast")
 
 
+def max_rounds_for(task_type: str) -> int:
+    return (MAX_ROUNDS_ANALYTICAL if task_type == "analytical"
+            else MAX_ROUNDS_FAST)
+
+
+_CONTINUATION = (
+    "Продовжуй з чекпоінта: спочатку перечитай поточний стан, звір уже "
+    "виконане, не повторюй підтверджені записи, заверши решту "
+    "початкової задачі й дай фінальний звіт.")
+_WRITE_FAILED_MARKERS = (
+    "не підтверд", "не вдал", "не вдав", "помилк", "error",
+    "захищена", "нічого не видалено", "не записую",
+    "цілком видаляти не можна")
+
+
+def _short(text, limit=160):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _checkpoint(events, max_rounds, reason, task_type, user_input):
+    """Concrete progress at a guard stop, from tool facts only.
+
+    The model gave no final answer, so nothing here claims the task
+    is done or guesses what remains beyond that fact.
+    """
+    counts = {}
+    for e in events:
+        counts[e["name"]] = counts.get(e["name"], 0) + 1
+    grouped = ", ".join(f"{name}×{n}" for name, n in counts.items())
+    confirmed, unconfirmed = [], []
+    for e in events:
+        if e["name"] not in _WRITE_TOOLS:
+            continue
+        result = str(e.get("result") or "")
+        item = {"name": e["name"], "result": _short(result)}
+        if result and not any(m in result.lower()
+                              for m in _WRITE_FAILED_MARKERS):
+            confirmed.append(item)
+        else:
+            unconfirmed.append(item)
+    checkpoint = {
+        "reason": reason,
+        "route": task_type,
+        "max_rounds": max_rounds,
+        "task": _short(user_input, 300),
+        "tools_grouped": counts,
+        "confirmed_writes": confirmed,
+        "unconfirmed_writes": unconfirmed,
+        "continuation": _CONTINUATION,
+    }
+    lines = [
+        f"Досягнуто {reason} ({max_rounds} раундів інструментів), "
+        "зупинився. Фінальної відповіді модель не дала, задача не "
+        "вважається завершеною.",
+        f"Чекпоінт. Виконано інструментів: {grouped or 'жодного'}.",
+    ]
+    if confirmed:
+        lines.append("Підтверджені результатами інструментів записи: "
+                     + "; ".join(f"{w['name']}: {w['result']}"
+                                 for w in confirmed[:5]) + ".")
+    else:
+        lines.append("Підтверджених записів інструментами немає.")
+    if unconfirmed:
+        lines.append("Непідтверджені або невдалі записи: "
+                     + "; ".join(f"{w['name']}: {w['result'] or 'без результату'}"
+                                 for w in unconfirmed[:5]) + ".")
+    lines.append("Що лишилося: невідомо з фактів інструментів, крім "
+                 "відсутності фінального звіту; поточний стан треба "
+                 "перечитати перед продовженням.")
+    lines.append(f"Щоб продовжити, надішли: «{_CONTINUATION}»")
+    return checkpoint, "\n".join(lines)
+
+
 def _claim_is_false(answer: str, events: list) -> bool:
     if not _CLAIM_RE.search(answer or ""):
         return False
@@ -121,7 +205,8 @@ def _claim_is_false(answer: str, events: list) -> bool:
                for e in writes)
 
 
-def _run_lane(messages, lane, max_rounds, events, errors):
+def _run_lane(messages, lane, max_rounds, events, errors,
+              task_type="fast", user_input="", checkpoint_state=None):
     from core.chat_tools import (TOOLS, _extra_body, _require_answer,
                                  execute_text_tool_calls_detailed)
     import core.chat_tools as ct
@@ -139,12 +224,15 @@ def _run_lane(messages, lane, max_rounds, events, errors):
             identical_rounds = 1
         if identical_rounds < MAX_IDENTICAL_ROUNDS:
             return None
-        done = ", ".join(e["name"] for e in events) or "жодного"
         errors.append(f"ліміт повторів: {names} без прогресу")
-        return (f"Досягнуто ліміт повторів: той самий виклик ({names}) "
-                f"{MAX_IDENTICAL_ROUNDS} рази поспіль без прогресу, "
-                f"зупинився. Встиг виконати: {done}. "
-                "Скажи, що продовжити інакше.")
+        checkpoint, message = _checkpoint(
+            events, max_rounds,
+            f"ліміт повторів: той самий виклик ({names}) "
+            f"{MAX_IDENTICAL_ROUNDS} рази поспіль без прогресу",
+            task_type, user_input)
+        if checkpoint_state is not None:
+            checkpoint_state.update(checkpoint)
+        return message
 
     for _ in range(max_rounds):
         resp = client.chat.completions.create(
@@ -205,20 +293,23 @@ def _run_lane(messages, lane, max_rounds, events, errors):
                 return ("Чесно: запис не підтвердився інструментом, "
                         "тому не стверджую, що він зроблений. Спробуй ще раз.")
         return answer
-    done = ", ".join(e["name"] for e in events) or "жодного"
     errors.append(f"ліміт кроків {max_rounds} досягнуто")
-    return (f"Досягнуто ліміт кроків ({max_rounds} раундів інструментів), "
-            f"зупинився. Встиг виконати: {done}. "
-            "Фінальної відповіді модель не дала — скажи, що продовжити.")
+    checkpoint, message = _checkpoint(
+        events, max_rounds, "ліміт кроків", task_type, user_input)
+    if checkpoint_state is not None:
+        checkpoint_state.update(checkpoint)
+    return message
 
 
 def run_conversation(messages, lanes=None, channel="web",
-                     max_rounds=MAX_ROUNDS, task_type=None):
+                     max_rounds=None, task_type=None):
     """Returns (answer, provider_label). Never returns emptiness.
 
     Routing: task_type is classified from the last user message by
     code rules unless given. Explicit lanes (tests, callers) keep
-    their order; classification still runs for the run log."""
+    their order; classification still runs for the run log. The
+    round limit follows the route unless explicitly given: fast 12,
+    analytical 30."""
     user_input = ""
     for m in reversed(messages):
         if m.get("role") == "user":
@@ -226,13 +317,17 @@ def run_conversation(messages, lanes=None, channel="web",
             break
     if task_type is None:
         task_type = classify_task(user_input)
+    if max_rounds is None:
+        max_rounds = max_rounds_for(task_type)
     lanes = lanes if lanes is not None else lanes_for(task_type)
-    events, errors = [], []
+    events, errors, checkpoint = [], [], {}
     t0 = time.perf_counter()
     answer, provider, fallback = None, "Error", False
     for i, lane in enumerate(lanes):
         try:
-            answer = _run_lane(messages, lane, max_rounds, events, errors)
+            answer = _run_lane(messages, lane, max_rounds, events, errors,
+                               task_type=task_type, user_input=user_input,
+                               checkpoint_state=checkpoint)
             provider = lane["label"]
             fallback = i > 0
             break
@@ -242,9 +337,12 @@ def run_conversation(messages, lanes=None, channel="web",
     if answer is None:
         answer = ("Моделі не відповіли (основна і запасна). "
                   "Спробуй, будь ласка, ще раз за хвилину.")
-    record_run({"channel": channel, "input": user_input,
-                "model": provider, "fallback": fallback,
-                "route": task_type,
-                "tools": events, "errors": errors, "result": answer,
-                "duration_s": round(time.perf_counter() - t0, 1)})
+    entry = {"channel": channel, "input": user_input,
+             "model": provider, "fallback": fallback,
+             "route": task_type, "max_rounds": max_rounds,
+             "tools": events, "errors": errors, "result": answer,
+             "duration_s": round(time.perf_counter() - t0, 1)}
+    if checkpoint:
+        entry["checkpoint"] = checkpoint
+    record_run(entry)
     return answer, provider

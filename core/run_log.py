@@ -40,7 +40,7 @@ def _safe_entry(entry: dict) -> dict:
                 for k in _SAFE_ARG_KEYS if (t.get("args") or {}).get(k)}
         tools.append({"name": str(t.get("name", "")), "args": args,
                       "result": _short(t.get("result", ""), RESULT_MAX)})
-    return {
+    safe = {
         "ts": entry.get("ts") or datetime.now(timezone.utc).strftime(
             "%d.%m %H:%M UTC"),
         "channel": str(entry.get("channel", "")),
@@ -48,11 +48,31 @@ def _safe_entry(entry: dict) -> dict:
         "model": str(entry.get("model", "")),
         "fallback": bool(entry.get("fallback")),
         "route": str(entry.get("route", "")),
+        "max_rounds": entry.get("max_rounds"),
         "tools": tools,
         "errors": [_short(e, 200) for e in entry.get("errors") or []],
         "result": _short(entry.get("result", ""), RESULT_MAX),
         "duration_s": entry.get("duration_s"),
     }
+    checkpoint = entry.get("checkpoint") or {}
+    if checkpoint:
+        def writes(key):
+            return [{"name": str(w.get("name", "")),
+                     "result": _short(w.get("result", ""), RESULT_MAX)}
+                    for w in checkpoint.get(key) or []]
+        safe["checkpoint"] = {
+            "reason": _short(checkpoint.get("reason", ""), 200),
+            "route": str(checkpoint.get("route", "")),
+            "max_rounds": checkpoint.get("max_rounds"),
+            "task": _short(checkpoint.get("task", ""), RESULT_MAX),
+            "tools_grouped": {
+                str(k): int(v) for k, v in
+                (checkpoint.get("tools_grouped") or {}).items()},
+            "confirmed_writes": writes("confirmed_writes"),
+            "unconfirmed_writes": writes("unconfirmed_writes"),
+            "continuation": _short(checkpoint.get("continuation", ""), 300),
+        }
+    return safe
 
 
 def record_run(entry: dict) -> None:
@@ -110,6 +130,19 @@ def handle_run_log_command(prompt: str):
                              f"→ {t['result']}")
             for err in e.get("errors") or []:
                 lines.append(f"Помилка/запобіжник: {err}")
+            checkpoint = e.get("checkpoint") or {}
+            if checkpoint:
+                grouped = ", ".join(
+                    f"{k}×{v}" for k, v in
+                    (checkpoint.get("tools_grouped") or {}).items())
+                lines.append(f"Чекпоінт: {checkpoint.get('reason', '')}; "
+                             f"інструменти: {grouped or 'жодного'}")
+                for w in checkpoint.get("confirmed_writes") or []:
+                    lines.append(f"Підтверджений запис {w['name']}: "
+                                 f"{w['result']}")
+                if checkpoint.get("continuation"):
+                    lines.append("Продовження: "
+                                 f"{checkpoint['continuation']}")
             lines.append(f"Результат: {e['result']}")
             if e.get("duration_s") is not None:
                 lines.append(f"Тривалість: {e['duration_s']} с")
