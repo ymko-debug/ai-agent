@@ -105,7 +105,7 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
                     (best.get("end", ""), best.get("filed", "")):
                 best, best_unit = v, unit
         return best, best_unit
-    def latest_duration(tags):
+    def latest_duration(tags, taxonomy="us-gaap"):
         """Income/cash-flow facts are durations (start..end), often YTD
         cumulative. For DCF we need the full fiscal year: prefer facts
         spanning >300 days, latest end; fall back to latest end overall.
@@ -113,7 +113,7 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
         from datetime import date
         best, best_unit, best_key = {}, None, None
         for tag in tags:
-            units = facts.get("us-gaap", {}).get(tag, {}).get("units", {})
+            units = facts.get(taxonomy, {}).get(tag, {}).get("units", {})
             if prefer_currency and prefer_currency in units:
                 units = {prefer_currency: units[prefer_currency]}
             for unit, vals in units.items():
@@ -129,8 +129,53 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
             if best:
                 break
         return best, best_unit
-    ca, ca_unit = latest("us-gaap", "AssetsCurrent")
-    tl, tl_unit = latest("us-gaap", "Liabilities")
+    def annual_series(tags, taxonomy="us-gaap"):
+        """Full-year facts per period end, latest filing wins per end
+        (comparative columns repeat the same year). Last 5 years.
+        Returns {end: val}. Tags merge per period end, earlier tag in
+        the list wins that end: companies switch capex tags over years
+        (APD), first-tag-only would cut the series short."""
+        from datetime import date
+        merged = {}
+        for tag in tags:
+            units = facts.get(taxonomy, {}).get(tag, {}).get("units", {})
+            if prefer_currency and prefer_currency in units:
+                units = {prefer_currency: units[prefer_currency]}
+            by_end = {}
+            for vals in units.values():
+                for v in vals:
+                    try:
+                        days = (date.fromisoformat(v["end"])
+                                - date.fromisoformat(v["start"])).days
+                    except Exception:
+                        continue
+                    if days <= 300 or v.get("val") is None:
+                        continue
+                    old = by_end.get(v["end"])
+                    if old is None or v.get("filed", "") > old.get("filed", ""):
+                        by_end[v["end"]] = v
+            for e, v in by_end.items():
+                merged.setdefault(e, v["val"])
+        return {e: merged[e] for e in sorted(merged)[-5:]}
+    # Foreign private issuers (20-F) file IFRS, not us-gaap: the whole
+    # us-gaap shelf is empty (Spotify, 21 Dec 2026). Universal rule:
+    # if us-gaap current assets are missing and ifrs-full exists, read
+    # the same concepts from ifrs-full. Annual only — quarters are 6-K
+    # press releases, usually untagged, so balance can be ~a year old;
+    # date and currency are named in the output, never assumed USD.
+    ifrs = not facts.get("us-gaap", {}).get("AssetsCurrent") \
+        and bool(facts.get("ifrs-full"))
+    tax = "ifrs-full" if ifrs else "us-gaap"
+    ca, ca_unit = latest(tax, "CurrentAssets" if ifrs else "AssetsCurrent")
+    tl, tl_unit = latest(tax, "Liabilities")
+    if ifrs and not tl.get("val"):
+        # Some IFRS filers tag only current + noncurrent liabilities.
+        cur, cur_unit = latest(tax, "CurrentLiabilities")
+        non, _ = latest(tax, "NoncurrentLiabilities")
+        if cur.get("val") is not None and non.get("val") is not None \
+                and cur.get("end") == non.get("end"):
+            tl = {**cur, "val": cur["val"] + non["val"]}
+            tl_unit = cur_unit
     # Shares outstanding, priority order, first hit wins — tags are
     # never summed: dei cover count and us-gaap balance-sheet count
     # describe the same shares (all classes together in companyfacts,
@@ -142,7 +187,8 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
     # field is for EPS. No fact -> shares None, reported honestly.
     sh, sh_tag = {}, None
     for taxonomy, tag in (("dei", "EntityCommonStockSharesOutstanding"),
-                          ("us-gaap", "CommonStockSharesOutstanding")):
+                          ("us-gaap", "CommonStockSharesOutstanding"),
+                          ("ifrs-full", "NumberOfSharesOutstanding")):
         cand, _ = latest(taxonomy, tag)
         if cand.get("val"):
             sh, sh_tag = cand, f"{taxonomy}:{tag}"
@@ -160,14 +206,37 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
                           "-TreasuryStockShares")
             elif not treasury.get("val"):
                 sh, sh_tag = issued, "us-gaap:CommonStockSharesIssued"
-    ni, _ = latest_duration(["NetIncomeLoss"])
-    eps, _ = latest_duration(["EarningsPerShareDiluted"])
-    rev, _ = latest_duration(["RevenueFromContractWithCustomerExcludingAssessedTax",
-                              "Revenues", "SalesRevenueNet"])
-    ocf, _ = latest_duration(["NetCashProvidedByUsedInOperatingActivities",
-                              "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"])
-    capex, _ = latest_duration(["PaymentsToAcquirePropertyPlantAndEquipment",
-                                "PaymentsToAcquireProductiveAssets"])
+    if ifrs:
+        ni, _ = latest_duration(
+            ["ProfitLossAttributableToOwnersOfParent", "ProfitLoss"], tax)
+        eps, _ = latest_duration(["DilutedEarningsLossPerShare"], tax)
+        rev, _ = latest_duration(["Revenue"], tax)
+        ocf_tags = ["CashFlowsFromUsedInOperatingActivities"]
+        capex_tags = ["PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"]
+    else:
+        ni, _ = latest_duration(["NetIncomeLoss"])
+        eps, _ = latest_duration(["EarningsPerShareDiluted"])
+        rev, _ = latest_duration(["RevenueFromContractWithCustomerExcludingAssessedTax",
+                                  "Revenues", "SalesRevenueNet"])
+        ocf_tags = ["NetCashProvidedByUsedInOperatingActivities",
+                    "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"]
+        capex_tags = ["PaymentsToAcquirePropertyPlantAndEquipment",
+                      "PaymentsToAcquireProductiveAssets"]
+    ocf, _ = latest_duration(ocf_tags, tax)
+    capex, _ = latest_duration(capex_tags, tax)
+    # FCF history: one bad/peak-capex year must not be the whole DCF
+    # base (MSFT capex peak, APD trough year, 21 Dec 2026). Show last
+    # year and 5-year average; cautious base is the lower of the two,
+    # so neither a peak year nor real deterioration is hidden.
+    ocf_hist = annual_series(ocf_tags, tax)
+    capex_hist = annual_series(capex_tags, tax)
+    fcf_hist = [{"end": e, "fcf": ocf_hist[e] - capex_hist[e]}
+                for e in sorted(ocf_hist) if e in capex_hist][-5:]
+    fcf_avg = (sum(x["fcf"] for x in fcf_hist) / len(fcf_hist)
+               if fcf_hist else None)
+    fcf_last = fcf_hist[-1]["fcf"] if fcf_hist else None
+    fcf_base = (min(fcf_last, fcf_avg)
+                if fcf_last is not None and fcf_avg is not None else None)
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
             "net_income": ni.get("val"), "eps": eps.get("val"),
             "shares": sh.get("val"), "shares_tag": sh_tag,
@@ -180,7 +249,10 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
             "flow_period": (f"{ocf.get('start')}..{ocf.get('end')}"
                             if ocf.get("start") else None),
             "flow_form": ocf.get("form"), "flow_filed": ocf.get("filed"),
-            "source": "SEC EDGAR XBRL"}
+            "fcf_hist": fcf_hist, "fcf_avg": fcf_avg,
+            "fcf_base": fcf_base,
+            "ifrs": ifrs,
+            "source": "SEC EDGAR XBRL" + (" (IFRS, форма 20-F)" if ifrs else "")}
 
 def company_financials(symbol: str) -> str:
     sym = symbol.strip().upper()
@@ -204,6 +276,10 @@ def company_financials(symbol: str) -> str:
                          "NCAV по ньому може бути неактуальний, скажи про це Руслані.")
     except Exception:
         pass
+    if d.get("ifrs"):
+        lines.append("Іноземний емітент, IFRS: дані тільки річні (20-F), "
+                     "квартали 6-K зазвичай без міток. Баланс може бути "
+                     "майже річної давнини, дату і валюту називай Руслані.")
     lines += [
              f"Баланс, період {d['period']}"
              + (f", форма {d.get('form')}, подано {d.get('filed')}"
@@ -224,7 +300,26 @@ def company_financials(symbol: str) -> str:
               if d.get('ocf') is not None and d.get('capex') is not None
               else "Грошовий потік: нема даних у джерелі, FCF не рахую, "
                    "не вигадуй."),
-             f"Джерело: {d['source']}; ціна Yahoo Finance"]
+             ]
+    hist = d.get("fcf_hist") or []
+    if hist:
+        vals = [x["fcf"] for x in hist]
+        lines.append(
+            "FCF по роках (рік = кінець періоду): "
+            + ", ".join(f"{x['end'][:4]}: {x['fcf']:.0f}" for x in hist))
+        lines.append(
+            f"Середнє FCF за {len(vals)} р. = "
+            f"({' + '.join(f'{v:.0f}' for v in vals)}) / {len(vals)} "
+            f"= {d['fcf_avg']:.0f}")
+        lines.append(
+            f"Бази DCF: останній рік {vals[-1]:.0f}, середнє "
+            f"{d['fcf_avg']:.0f}. Обережна база = менше з двох = "
+            f"{d['fcf_base']:.0f}. Покажи Руслані обидві бази, DCF рахуй "
+            f"з обережної, різницю між базами назви вголос."
+            + (" Обережна база від'ємна: DCF з неї не має сенсу, "
+               "скажи чесно, не рахуй цінність з від'ємного потоку."
+               if d['fcf_base'] is not None and d['fcf_base'] <= 0 else ""))
+    lines.append(f"Джерело: {d['source']}; ціна Yahoo Finance")
     if ca and tl and sh and price:
         ncav = (ca - tl) / sh
         if ncav <= 0:
