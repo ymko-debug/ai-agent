@@ -125,4 +125,5 @@ def screen_us_netnet(limit=25, max_price_checks=200, today=None) -> str:
     lines.append("Перед записом перевір кожного company_financials "
                  "(ADS/валюта/дата балансу), вердикт тільки спостерігати, "
                  "ніколи купувати зі скринера.")
-    return "\n".join(lines)
+    from core.abbreviations import append_notes
+    return append_notes("\n".join(lines))

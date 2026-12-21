@@ -75,29 +75,32 @@ def build_case_block(case: dict, start_row: int):
                                      "жовта" if score >= 60 else "червона")
     rows.append(["Блок чудової компанії, %", score if score is not None else "", zone])
     rows.append(["Менеджмент", _text(case.get("management")), ""])
-    for label, key in (("Баланс: оборотні активи, млн", "current_assets_m"),
-                       ("Баланс: усі зобов'язання, млн", "total_liabilities_m"),
-                       ("Акцій в обігу, млн", "shares_m"),
-                       ("Виручка, млн", "revenue_m"),
-                       ("Операційний потік OCF, млн", "ocf_m"),
-                       ("Capex, млн", "capex_m")):
-        rows.append([label, nums[key] if nums[key] is not None else "", ""])
+    from core.abbreviations import note_line
+    for label, key, note in (
+            ("Баланс: оборотні активи, млн", "current_assets_m", ""),
+            ("Баланс: усі зобов'язання, млн", "total_liabilities_m", ""),
+            ("Акцій в обігу, млн", "shares_m", ""),
+            ("Виручка, млн", "revenue_m", ""),
+            ("Операційний потік OCF, млн", "ocf_m", note_line("OCF")),
+            ("Capex, млн", "capex_m", note_line("capex"))):
+        rows.append([label, nums[key] if nums[key] is not None else "", note])
     ocf_row = start_row + 10         # OCF is rows[10], capex rows[11]
     capex_row = start_row + 11
     if nums["ocf_m"] is not None and nums["capex_m"] is not None:
         fcf = nums["ocf_m"] - nums["capex_m"]
         rows.append(["Вільний потік FCF, млн", f"=B{ocf_row}-B{capex_row}",
-                     f"FCF = OCF − capex = {nums['ocf_m']:g} − {nums['capex_m']:g} = {fcf:g}"])
+                     f"FCF = OCF − capex = {nums['ocf_m']:g} − {nums['capex_m']:g} = {fcf:g}. " + note_line("FCF")])
     else:
         rows.append(["Вільний потік FCF, млн", "",
-                     "FCF = OCF − capex; нема OCF або capex, не рахую"])
+                     "FCF = OCF − capex; нема OCF або capex, не рахую. " + note_line("FCF")])
     for label, key in (("DCF: зростання FCF, % на рік", "growth_pct"),
                        ("DCF: ставка дисконту, %", "discount_pct"),
                        ("DCF: термінальне зростання, %", "terminal_pct")):
-        rows.append([label, nums[key] if nums[key] is not None else "", ""])
+        rows.append([label, nums[key] if nums[key] is not None else "",
+                     note_line("DCF")])
     rows.append(["DCF припущення", _text(case.get("dcf_assumptions")), ""])
     value = nums["dcf_value"]
-    rows.append([f"Цінність DCF на акцію, {cur}", value if value is not None else "", ""])
+    rows.append([f"Цінність DCF на акцію, {cur}", value if value is not None else "", note_line("DCF")])
     value_row = start_row + len(rows) - 1
     if value is not None:
         rows.append(["Ціна купівлі (запас 30% від вартості)", f"=B{value_row}*0.7",
@@ -107,6 +110,10 @@ def build_case_block(case: dict, start_row: int):
                      "Межа купівлі = цінність × 0,7; нема цінності, не рахую"])
     rows.append(["Вердикт", _text(case.get("conclusion")) or verdict, ""])
     rows.append(["Джерела", sources, ""])
+    from core.abbreviations import found_in
+    block_text = " ".join(str(c) for r in rows for c in r)
+    for abbr in found_in(block_text):
+        rows.append([f"Нотатка: {abbr}", "", note_line(abbr)])
     rows.append(["", "", ""])
     return rows, ""
 

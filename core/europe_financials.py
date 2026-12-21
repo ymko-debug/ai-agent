@@ -150,6 +150,16 @@ def europe_financials(query: str) -> str:
             tl = (cur[0] + non[0], cur[1], cur[2])
             tl_note = (f" (усі зобов'язання = поточні + непоточні = "
                        f"{cur[0]} + {non[0]} = {tl[0]})")
+        else:
+            # Same universal fallback as SEC: assets - equity, same
+            # period end (facts here are already pinned to it).
+            assets = _instant(facts, ["ifrs-full:Assets"], period_end)
+            equity = _instant(facts, ["ifrs-full:Equity"], period_end)
+            if assets and equity:
+                tl = (assets[0] - equity[0], assets[1], assets[2])
+                tl_note = (f" (усі зобов'язання = усі активи - власний "
+                           f"капітал = {assets[0]} - {equity[0]} = "
+                           f"{tl[0]}, тег Liabilities відсутній)")
     sh = _instant(facts, ["ifrs-full:NumberOfSharesOutstanding"], period_end)
     rev = _duration(facts, ["ifrs-full:Revenue",
                             "ifrs-full:RevenueFromContractsWithCustomers"])
@@ -207,4 +217,5 @@ def europe_financials(query: str) -> str:
                      "з ціною тієї ж валюти і датою)")
     lines.append("Джерело: filings.xbrl.org, ESEF річний звіт, xBRL-JSON; "
                  "тільки річні звіти, Німеччини в репозиторії нема.")
-    return "\n".join(lines)
+    from core.abbreviations import append_notes
+    return append_notes("\n".join(lines))

@@ -168,14 +168,46 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
     tax = "ifrs-full" if ifrs else "us-gaap"
     ca, ca_unit = latest(tax, "CurrentAssets" if ifrs else "AssetsCurrent")
     tl, tl_unit = latest(tax, "Liabilities")
-    if ifrs and not tl.get("val"):
-        # Some IFRS filers tag only current + noncurrent liabilities.
-        cur, cur_unit = latest(tax, "CurrentLiabilities")
-        non, _ = latest(tax, "NoncurrentLiabilities")
+    tl_note = None
+    if tl.get("val") is None:
+        # Universal fallback, no company exceptions: many filers never
+        # tag total Liabilities (Merck, 21 Dec 2026 — only Assets and
+        # equity), so NCAV/DCF debt came back "no data" though the
+        # balance itself is complete. Derive, same period end only:
+        # current + noncurrent, else total assets - equity. Mixing
+        # period ends would invent a balance that never existed.
+        cur_tag, non_tag = (("CurrentLiabilities", "NoncurrentLiabilities")
+                            if ifrs else
+                            ("LiabilitiesCurrent", "LiabilitiesNoncurrent"))
+        cur, cur_unit = latest(tax, cur_tag)
+        non, _ = latest(tax, non_tag)
         if cur.get("val") is not None and non.get("val") is not None \
                 and cur.get("end") == non.get("end"):
             tl = {**cur, "val": cur["val"] + non["val"]}
             tl_unit = cur_unit
+            tl_note = (f"усі зобов'язання = поточні + непоточні = "
+                       f"{cur['val']:.0f} + {non['val']:.0f} = "
+                       f"{tl['val']:.0f} (тег Liabilities відсутній)")
+        else:
+            assets, assets_unit = latest(tax, "Assets")
+            equity, _ = {}, None
+            for eq_tag in (["Equity"] if ifrs else
+                           ["StockholdersEquityIncludingPortionAttributable"
+                            "ToNoncontrollingInterest",
+                            "StockholdersEquity"]):
+                equity, _ = latest(tax, eq_tag)
+                if equity.get("val") is not None \
+                        and equity.get("end") == assets.get("end"):
+                    break
+            if assets.get("val") is not None \
+                    and equity.get("val") is not None \
+                    and assets.get("end") == equity.get("end"):
+                tl = {**assets, "val": assets["val"] - equity["val"]}
+                tl_unit = assets_unit
+                tl_note = (f"усі зобов'язання = усі активи - власний "
+                           f"капітал = {assets['val']:.0f} - "
+                           f"{equity['val']:.0f} = {tl['val']:.0f} "
+                           f"(тег Liabilities відсутній)")
     # Shares outstanding, priority order, first hit wins — tags are
     # never summed: dei cover count and us-gaap balance-sheet count
     # describe the same shares (all classes together in companyfacts,
@@ -297,6 +329,7 @@ def _sec(ticker: str, prefer_currency: str | None = None) -> dict:
         if dilution is None or cand["end"] > dilution["end"]:
             dilution = cand
     return {"current_assets": ca.get("val"), "total_liabilities": tl.get("val"),
+            "liabilities_note": tl_note,
             "net_income": ni.get("val"), "eps": eps.get("val"),
             "shares": sh.get("val"), "shares_tag": sh_tag,
             "shares_period": sh.get("end"), "shares_form": sh.get("form"),
@@ -350,7 +383,10 @@ def company_financials(symbol: str) -> str:
              + (f", форма {d.get('form')}, подано {d.get('filed')}"
                 if d.get('form') else "")
              + f", валюта балансу {bal_ccy}: "
-             f"оборотні активи {ca}, усі зобов'язання {tl}, акцій {sh}"
+             f"оборотні активи {ca}, усі зобов'язання {tl}"
+             + (f" ({d['liabilities_note']})"
+                if d.get('liabilities_note') else "")
+             + f", акцій {sh}"
              + (f" (тег {d['shares_tag']}, дата {d.get('shares_period')}"
                 f", форма {d.get('shares_form')}"
                 f", подано {d.get('shares_filed')})"
@@ -474,4 +510,5 @@ def company_financials(symbol: str) -> str:
                          f"ціна/NCAV = {price / ncav:.2f}")
     else:
         lines.append("Чогось бракує для NCAV — цифри вище, рахуй чесно.")
-    return "\n".join(lines)
+    from core.abbreviations import append_notes
+    return append_notes("\n".join(lines))
