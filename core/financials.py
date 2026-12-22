@@ -356,7 +356,13 @@ def company_financials(symbol: str) -> str:
     sym = symbol.strip().upper()
     price, currency = _price(sym)
     try:
-        d = _japan(sym[:-2]) if sym.endswith(".T") else _sec(sym, currency)
+        if sym.endswith(".TW"):
+            from core.taiwan_netnet import taiwan_company
+            d = taiwan_company(sym[:-3])
+        elif sym.endswith(".T"):
+            d = _japan(sym[:-2])
+        else:
+            d = _sec(sym, currency)
     except Exception as e:
         return f"Не вдалося отримати баланс {sym}: {e}"
     if d.get("error"):

@@ -64,6 +64,9 @@ TOOLS = [
  {"type":"function","function":{"name":"screen_us_companies",
   "description":"Screen US listed companies for net-net candidates via free SEC EDGAR frames (bulk XBRL, no key): gates in code NCAV>0, profitable last full year, then live Yahoo price with price/NCAV<=1. Returns candidates with formula shown; verdict is only observe, never buy from a screener. Verify each with company_financials (ADS ratio, currency, balance date) before recording with record_screening_result verdict спостерігати.",
   "parameters":{"type":"object","properties":{"limit":{"type":"integer"}},"required":[]}}},
+ {"type":"function","function":{"name":"screen_taiwan_companies",
+  "description":"Screen Taiwan listed companies for net-net candidates via free TWSE OpenAPI (no key): general/mixed industries only, gates in code NCAV>0, parent net income year-to-date >0, closing price/NCAV<=1, formula shown. Latest quarter only: loss-year history NOT verified, check separately before recording. Verdict only observe, never buy from a screener; verify each with company_financials (code.TW) before recording.",
+  "parameters":{"type":"object","properties":{"limit":{"type":"integer"}},"required":[]}}},
  {"type":"function","function":{"name":"screen_special_situations",
   "description":"Monitor special situations: recent SEC 8-K merger/spin-off/liquidation events, narrow exact-phrase filter, small caps only (market cap up to $2bn, unknown cap excluded). Candidates unverified: deal price, closing date and risk only from the filing. No buy verdict ever.",
   "parameters":{"type":"object","properties":{"days":{"type":"integer"},"limit":{"type":"integer"}},"required":[]}}},
@@ -259,6 +262,9 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "screen_us_companies":
             from core.us_netnet import screen_us_netnet
             return screen_us_netnet(limit=int(args.get("limit") or 25))
+        if name == "screen_taiwan_companies":
+            from core.taiwan_netnet import screen_taiwan_netnet
+            return screen_taiwan_netnet(limit=int(args.get("limit") or 25))
         if name == "screen_special_situations":
             from core.special_situations import screen_special_situations
             return screen_special_situations(days=int(args.get("days") or 7), limit=int(args.get("limit") or 15))

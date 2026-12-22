@@ -159,7 +159,7 @@ def _netnet_section() -> str:
         answer, _provider = run_conversation([
             {"role": "system", "content":
              "Ти агент Руслани, нічна робота. Виконай net-net пошук: "
-             "1) screen_companies min_ratio=1.0 (Японія) і screen_us_companies (США); "
+             "1) screen_companies min_ratio=1.0 (Японія), screen_us_companies (США) і screen_taiwan_companies (Тайвань); "
              "2) read_screening_sheet, відкинь тих, хто вже є у вкладці; "
              "3) по кожному новому (макс 25) company_financials, перерахуй ціна/NCAV за живою ціною; "
              "4) запиши record_screening_result тільки тих, у кого ціна/NCAV <= 1, вердикт тільки спостерігати, з джерелом і датою ціни; "
