@@ -24,7 +24,10 @@ HEADER = ["Дата запису","Тип події","Компанія","Тік
           "Акцій розблоковано/потік","% від вільного обігу","Дні обсягу торгів",
           "Тип власників","Спред %","Річна дохідність %",
           "Ймовірність завершення %","Формула словами і цифрами",
-          "Джерело","Статус"]
+          "Джерело","Статус","Дата закриття","Умови/антимонопольні",
+          "Фінансування","Ціна до оголошення","Ліквідність $/день",
+          "Падіння при зриві %","Очікувана вартість %",
+          "Річна очікувана вартість %"]
 HEADERS = {"User-Agent": "personal-research-agent contact@example.com"}
 EFTS = "https://efts.sec.gov/LATEST/search-index"
 QUERIES = [
@@ -118,7 +121,7 @@ def parse_closing(text):
     months = {m: i + 1 for i, m in enumerate(
         ["january","february","march","april","may","june","july",
          "august","september","october","november","december"])}
-    m = re.search(r"(?:outside date|expected to close)[^.]{0,120}?"
+    m = re.search(r"(?:outside date|termination date|expected to close|expected closing|anticipated closing|closing is expected)[^.]{0,160}?"
                   r"(January|February|March|April|May|June|July|August|"
                   r"September|October|November|December) (\d{1,2}), (20\d\d)",
                   t, re.I)
@@ -126,6 +129,66 @@ def parse_closing(text):
         return date(int(m.group(3)), months[m.group(1).lower()],
                     int(m.group(2))).isoformat()
     return None
+
+def parse_conditions(text):
+    """Decision fields from DEFM14A/8-K text; explicit phrases only."""
+    t=text or ""; low=t.lower(); out=[]
+    if "hart-scott-rodino" in low or "hsr act" in low or "antitrust" in low:
+        out.append("антимонопольне схвалення (HSR)")
+    if "stockholder approval" in low or "shareholder approval" in low or "stockholders approve" in low:
+        out.append("голосування акціонерів")
+    if "regulatory approval" in low or "governmental approval" in low:
+        out.append("регуляторне схвалення")
+    if "no financing condition" in low or "not subject to a financing condition" in low:
+        out.append("без умови фінансування")
+    m=re.search(r"(?:reverse termination fee|termination fee)[^.]{0,80}?\$\s*([\d,]+(?:\.\d+)?)\s*(million|billion)?",t,re.I)
+    if m: out.append(f"штраф за зрив ${m.group(1)} {m.group(2) or ''}".strip())
+    return "; ".join(out) if out else "нема даних"
+
+def parse_financing(text):
+    t=text or ""; low=t.lower()
+    if "no financing condition" in low or "not subject to a financing condition" in low:
+        return "фінансування не є умовою закриття"
+    if "committed financing" in low or "debt commitment letter" in low or "committed debt financing" in low:
+        return "є зобов'язання фінансування (commitment letter)"
+    if "cash on hand" in low or "available cash" in low:
+        return "готівка покупця (cash on hand)"
+    if "financing condition" in low:
+        return "є умова фінансування — ризик"
+    return "нема даних"
+
+def decision_metrics(deal, market, unaffected, closing=None, today=None, adv=None):
+    """Expected value: p*upside+(1-p)*downside, p implied by market.
+    Downside = fall to unaffected price. Annualised by days to closing."""
+    out={"downside_pct":"нема даних","expected_value_pct":"нема даних",
+         "annualized_ev_pct":"нема даних","liquidity_usd_day":"нема даних",
+         "formula":""}
+    try:
+        deal,market,unaff=float(deal),float(market),float(unaffected)
+    except (TypeError,ValueError):
+        out["formula"]="очікувана вартість: нема даних, нема ціни до оголошення"; return out
+    if not (deal>unaff>0 and market>0):
+        out["formula"]="очікувана вартість: нема даних, ціна угоди не вище ціни до оголошення"; return out
+    p=(market-unaff)/(deal-unaff); upside=(deal-market)/market*100
+    downside=(unaff-market)/market*100
+    ev=p*upside+(1-p)*downside
+    out.update(downside_pct=round(downside,2),expected_value_pct=round(ev,2),
+        implied_probability_pct=round(p*100,1))
+    f=(f"падіння при зриві = (ціна до оголошення − ринок)/ринок×100 = "
+       f"({unaff:g} − {market:g})/{market:g}×100 = {downside:.2f}%; "
+       f"очікувана вартість = ймовірність×спред + (1−ймовірність)×падіння = "
+       f"{p:.3f}×{upside:.2f}% + {1-p:.3f}×{downside:.2f}% = {ev:.2f}%")
+    if closing:
+        try:
+            days=(date.fromisoformat(str(closing)[:10])-(today or date.today())).days
+            if days>0:
+                ann=ev*365/days; out["annualized_ev_pct"]=round(ann,2)
+                f+=f"; річна очікувана = {ev:.2f}%×365/{days} днів = {ann:.2f}%"
+        except ValueError: pass
+    if adv:
+        liq=float(adv)*market; out["liquidity_usd_day"]=round(liq)
+        f+=f"; ліквідність = середній обсяг×ціна = {float(adv):,.0f}×{market:g} = ${liq:,.0f}/день"
+    out["formula"]=f; return out
 
 def overhang_metrics(unlock_shares, float_shares=None, avg_daily_volume=None):
     pct = (unlock_shares / float_shares * 100
@@ -214,7 +277,7 @@ def scan_candidates(days=7, today=None, fetch=None, limit=20):
     return out
 
 def enrich(candidate, price_fn=None, volume_fn=None, text_fn=None,
-           today=None):
+           today=None, history_fn=None):
     """Forced flow only: locked shares for lock-up; merger spread from
     8-K deal price. Days of volume never from all shares outstanding."""
     from core.financials import _price
@@ -248,8 +311,27 @@ def enrich(candidate, price_fn=None, volume_fn=None, text_fn=None,
         out["deal_price"] = deal
         closing = parse_closing(text)
         out["closing"] = closing
-        metrics = spread_metrics(deal, price, closing=closing,
+        out["conditions"] = parse_conditions(text)
+        out["financing"] = parse_financing(text)
+        unaffected = None
+        try:
+            if history_fn:
+                unaffected = history_fn(candidate["ticker"], candidate.get("filed",""))
+            else:
+                pts,_ = _history_points(candidate["ticker"])
+                filed_d = date.fromisoformat(str(candidate.get("filed",""))[:10])
+                before = [c for d,c in pts if d < filed_d]
+                unaffected = before[-1] if before else None
+        except Exception:
+            unaffected = None
+        out["unaffected_price"] = unaffected
+        metrics = spread_metrics(deal, price, unaffected, closing=closing,
                                  today=today) if deal else None
+        if deal and price:
+            dm = decision_metrics(deal, price, unaffected, closing, today, adv)
+            out.update({k: dm[k] for k in ("downside_pct","expected_value_pct","annualized_ev_pct","liquidity_usd_day")})
+            formulas.append(dm["formula"])
+            formulas.append(f"дата закриття: {closing or 'нема даних'}; умови: {out['conditions']}; фінансування: {out['financing']}; ціна до оголошення: {unaffected if unaffected else 'нема даних'}")
         if metrics:
             out.update({k: metrics[k] for k in
                         ("spread_pct", "annualized_pct",
@@ -288,7 +370,14 @@ def build_row(c, today=None):
             c.get("annualized_pct") if c.get("annualized_pct") is not None else "нема даних",
             c.get("implied_probability_pct", "нема даних"),
             c.get("formula", ""), c.get("source", ""),
-            "кандидат неперевірений, читати сам файл"]
+            "кандидат неперевірений, читати сам файл",
+            c.get("closing") or "нема даних", c.get("conditions","нема даних"),
+            c.get("financing","нема даних"),
+            c.get("unaffected_price") or "нема даних",
+            c.get("liquidity_usd_day","нема даних"),
+            c.get("downside_pct","нема даних"),
+            c.get("expected_value_pct","нема даних"),
+            c.get("annualized_ev_pct","нема даних")]
 
 def record_candidates(candidates, today=None, sheet_api=None, http=None):
     """Append candidates, then REREAD and count only verified rows.
@@ -310,11 +399,11 @@ def record_candidates(candidates, today=None, sheet_api=None, http=None):
         http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
                      f"{sheet_id}:batchUpdate", token,
              {"requests": [{"addSheet": {"properties": {"title": TAB}}}]})
-        rng = quote(f"{TAB}!A1:O1", safe="")
+        rng = quote(f"{TAB}!A1:V1", safe="")
         http("PUT", f"https://sheets.googleapis.com/v4/spreadsheets/"
                     f"{sheet_id}/values/{rng}?valueInputOption=USER_ENTERED",
              token, {"values": [HEADER]})
-    rng = quote(f"{TAB}!A1:O500", safe="")
+    rng = quote(f"{TAB}!A1:V500", safe="")
     values_url = (f"https://sheets.googleapis.com/v4/spreadsheets/"
                   f"{sheet_id}/values/{rng}")
     values = http("GET", values_url, token).get("values", [])
@@ -392,10 +481,14 @@ def weekly_scan(today=None, force=False, scan=None, record=None):
         days_txt = f"{days:.2f}" if isinstance(days, float) else "нема даних"
         spread_txt = (f", спред {c['spread_pct']:.2f}%"
                       if c.get("spread_pct") is not None else "")
+        dec = (f", закриття {c.get('closing') or 'нема даних'}, умови: {c.get('conditions','нема даних')}, "
+               f"фінансування: {c.get('financing','нема даних')}, ціна до оголошення: {c.get('unaffected_price') or 'нема даних'}, "
+               f"ліквідність ${c.get('liquidity_usd_day','нема даних')}/день, очікувана вартість {c.get('expected_value_pct','нема даних')}%"
+               if c['event']=="поглинання" else "")
         lines.append(f"• {c['event']}: {c['company']} ({c['ticker']}), "
                      f"{c['form']} {c.get('filed','')}, дата події "
                      f"{c.get('event_date') or c.get('filed','')}, "
-                     f"дні обсягу: {days_txt}{spread_txt}. "
+                     f"дні обсягу: {days_txt}{spread_txt}{dec}. "
                      f"Формула: {c.get('formula','')}")
     lines.append("Кандидати неперевірені, читати сам файл. Вердикту купувати нема.")
     return "\n".join(lines)

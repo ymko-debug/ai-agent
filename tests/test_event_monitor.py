@@ -147,3 +147,24 @@ def test_record_verified_by_reread():
     n, err = record_candidates([cand2], today=date(2026, 12, 23),
                                sheet_api=lambda: ("sid", "tok", ""), http=http2)
     assert n == 0 and err == ""
+
+def test_decision_tool_fields():
+    from core.event_monitor import (parse_conditions, parse_financing,
+                                    decision_metrics, parse_closing, enrich)
+    txt=("$100.00 per share in cash. Outside date March 23, 2027. "
+         "Subject to Hart-Scott-Rodino antitrust approval and stockholder approval. "
+         "Not subject to a financing condition. Reverse termination fee $50 million.")
+    assert parse_closing(txt)=="2027-03-23"
+    assert "HSR" in parse_conditions(txt) and "голосування" in parse_conditions(txt)
+    assert "не є умовою" in parse_financing(txt)
+    dm=decision_metrics(100,96.5,75,"2027-03-23",date(2026,12,23),100000)
+    assert dm["downside_pct"]==-22.28 and dm["liquidity_usd_day"]==9650000
+    assert dm["annualized_ev_pct"] is not None and "очікувана вартість =" in dm["formula"]
+    c={"event":"поглинання","company":"Beta","ticker":"BETA","cik":"2",
+       "filed":"2026-12-18","form":"DEFM14A"}
+    e=enrich(c,price_fn=lambda t:(96.5,"USD"),volume_fn=lambda t:100000,
+             text_fn=lambda c:txt,today=date(2026,12,23),
+             history_fn=lambda t,d:75)
+    assert e["closing"]=="2027-03-23" and e["unaffected_price"]==75
+    assert e["expected_value_pct"]!="нема даних" and "HSR" in e["conditions"]
+    assert decision_metrics(100,96.5,None)["expected_value_pct"]=="нема даних"
