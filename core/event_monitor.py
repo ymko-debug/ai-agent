@@ -36,6 +36,7 @@ QUERIES = [
 ]
 _NS, _KEY = "event_monitor", "last_weekly_scan"
 MIN_DAYS_VOLUME = 1.0
+SPREAD_MIN_PCT, SPREAD_MAX_PCT = -20.0, 50.0  # outside: reading error, never published
 
 
 def _parse_hits(payload, event_type):
@@ -98,10 +99,13 @@ def lockup_expiry(filed, days=180):
 
 def parse_deal_price(text):
     t = text or ""
+    # Explicit cash-per-share only (23 Dec: SWKS spread -58.6% came from
+    # a generic $ amount). No bare "cash consideration of $X", no
+    # "merger consideration ... $X" guessing.
     pats = [r"\$\s*([\d]+(?:\.\d{1,4})?) per share in cash",
-            r"cash consideration of \$\s*([\d]+(?:\.\d{1,4})?)",
             r"\$\s*([\d]+(?:\.\d{1,4})?) in cash per share",
-            r"merger consideration[^.]{0,80}?\$\s*([\d]+(?:\.\d{1,4})?)"]
+            r"\$\s*([\d]+(?:\.\d{1,4})?) cash per share",
+            r"cash consideration of \$\s*([\d]+(?:\.\d{1,4})?) per share"]
     for pat in pats:
         m = re.search(pat, t, re.I)
         if m:
@@ -140,6 +144,14 @@ def spread_metrics(deal_price, market_price, unaffected_price=None,
     math = spread_math(deal_price, market_price, closing, today=today)
     if math is None:
         return None
+    if not (SPREAD_MIN_PCT <= math["spread_pct"] <= SPREAD_MAX_PCT):
+        return {"spread_pct": None, "annualized_pct": None,
+                "implied_probability_pct": "нема даних",
+                "spread_error": math["spread_pct"],
+                "formula": (f"спред: помилка читання, пораховано "
+                            f"{math['spread_pct']:.2f}% поза межами "
+                            f"{SPREAD_MIN_PCT:g}%..{SPREAD_MAX_PCT:g}%, "
+                            f"не публікується")}
     implied = "нема даних"
     try:
         deal, mkt, unaff = float(deal_price), float(market_price), float(unaffected_price)
@@ -242,8 +254,11 @@ def enrich(candidate, price_fn=None, volume_fn=None, text_fn=None,
             out.update({k: metrics[k] for k in
                         ("spread_pct", "annualized_pct",
                          "implied_probability_pct")})
+            if metrics.get("spread_error") is not None:
+                out["spread_error"] = metrics["spread_error"]
+                out["deal_price"] = None
             formulas.append(metrics["formula"])
-            if not closing:
+            if not closing and metrics.get("spread_error") is None:
                 formulas.append("річна дохідність: нема даних, "
                                 "дата закриття у файлі не знайдена")
         else:
@@ -275,34 +290,53 @@ def build_row(c, today=None):
             c.get("formula", ""), c.get("source", ""),
             "кандидат неперевірений, читати сам файл"]
 
-def record_candidates(candidates, today=None):
-    """Append new candidates to sheet tab, deduped by ticker+event+filed."""
-    from core.special_situations import _sheet_api, _http
-    sheet_id, token, err = _sheet_api()
+def record_candidates(candidates, today=None, sheet_api=None, http=None):
+    """Append candidates, then REREAD and count only verified rows.
+
+    23 Dec lesson: agent claimed 6 recorded, only 1 confirmed. Return
+    (verified_new_count, error); unconfirmed rows are named in error,
+    never counted. Dedupe key is ticker+event+event_date, matching
+    what build_row actually writes in column E.
+    """
+    if sheet_api is None or http is None:
+        from core.special_situations import _sheet_api, _http
+        sheet_api, http = sheet_api or _sheet_api, http or _http
+    sheet_id, token, err = sheet_api()
     if err:
         return 0, err
-    meta = _http("GET", f"https://sheets.googleapis.com/v4/spreadsheets/"
-                        f"{sheet_id}?fields=sheets.properties.title", token)
-    if TAB not in [s["properties"]["title"] for s in meta.get("sheets", [])]:
-        _http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
-                      f"{sheet_id}:batchUpdate", token,
-              {"requests": [{"addSheet": {"properties": {"title": TAB}}}]})
+    meta = http("GET", f"https://sheets.googleapis.com/v4/spreadsheets/"
+                       f"{sheet_id}?fields=sheets.properties.title", token)
+    if TAB not in [x["properties"]["title"] for x in meta.get("sheets", [])]:
+        http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
+                     f"{sheet_id}:batchUpdate", token,
+             {"requests": [{"addSheet": {"properties": {"title": TAB}}}]})
         rng = quote(f"{TAB}!A1:O1", safe="")
-        _http("PUT", f"https://sheets.googleapis.com/v4/spreadsheets/"
-                     f"{sheet_id}/values/{rng}?valueInputOption=USER_ENTERED",
-              token, {"values": [HEADER]})
+        http("PUT", f"https://sheets.googleapis.com/v4/spreadsheets/"
+                    f"{sheet_id}/values/{rng}?valueInputOption=USER_ENTERED",
+             token, {"values": [HEADER]})
     rng = quote(f"{TAB}!A1:O500", safe="")
-    values = _http("GET", f"https://sheets.googleapis.com/v4/spreadsheets/"
-                          f"{sheet_id}/values/{rng}", token).get("values", [])
+    values_url = (f"https://sheets.googleapis.com/v4/spreadsheets/"
+                  f"{sheet_id}/values/{rng}")
+    values = http("GET", values_url, token).get("values", [])
     existing = {(v[3], v[1], v[4]) for v in values[1:] if len(v) > 4}
-    rows = [build_row(c, today) for c in candidates
-            if (c["ticker"], c["event"], c.get("filed", "")) not in existing]
-    if rows:
-        _http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
-                      f"{sheet_id}/values/{rng}:append"
-                      f"?valueInputOption=RAW&insertDataOption=INSERT_ROWS",
-              token, {"values": rows})
-    return len(rows), ""
+    fresh = [c for c in candidates
+             if (c["ticker"], c["event"],
+                 c.get("event_date") or c.get("filed", "")) not in existing]
+    if not fresh:
+        return 0, ""
+    rows = [build_row(c, today) for c in fresh]
+    http("POST", f"{values_url}:append"
+                 f"?valueInputOption=RAW&insertDataOption=INSERT_ROWS",
+         token, {"values": rows})
+    after = http("GET", values_url, token).get("values", [])
+    present = {(v[3], v[1], v[4]) for v in after[1:] if len(v) > 4}
+    verified = [c for c in fresh
+                if (c["ticker"], c["event"],
+                    c.get("event_date") or c.get("filed", "")) in present]
+    missing = [c["ticker"] for c in fresh if c not in verified]
+    err = ("запис не підтверджено перечитуванням: " + ", ".join(missing)
+           if missing else "")
+    return len(verified), err
 
 def _state():
     try:
@@ -350,7 +384,8 @@ def weekly_scan(today=None, force=False, scan=None, record=None):
     except Exception as exc:
         written, err = 0, str(exc)[:150]
     lines = [f"📅 Монітор подій (lock-up, поглинання, спін-оф; індекси окремо): "
-             f"кандидатів {len(enriched)}, записано у «{TAB}» {written}"
+             f"кандидатів {len(enriched)}, записано і підтверджено "
+             f"перечитуванням у «{TAB}» {written}"
              + (f", запис не вдався: {err}" if err else "") + "."]
     for c in enriched:
         days = c.get("days_of_volume")

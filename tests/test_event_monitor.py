@@ -88,3 +88,62 @@ def test_merger_spread_not_outstanding():
     assert e["annualized_pct"] is not None
     assert e["days_of_volume"] == "нема даних"
     assert "Спред =" in e["formula"]
+
+def test_deal_price_explicit_cash_only():
+    from core.event_monitor import parse_deal_price
+    assert parse_deal_price("receive $3.05 per share in cash") == 3.05
+    assert parse_deal_price("$32.34 in cash per share") == 32.34
+    assert parse_deal_price("cash consideration of $10.50 per share") == 10.50
+    # generic $ amounts are not deal prices (SWKS -58.6% lesson)
+    assert parse_deal_price("cash consideration of $5 billion") is None
+    assert parse_deal_price("merger consideration valued at $90") is None
+    assert parse_deal_price("0.5 shares of acquirer stock per share") is None
+
+def test_spread_gate_rejects_reading_errors():
+    # SWKS-like: deal far below market -> -58.6% must not publish
+    m = spread_metrics(41.4, 100.0)
+    assert m["spread_pct"] is None and m["spread_error"] < -20
+    assert "помилка читання" in m["formula"]
+    m2 = spread_metrics(200.0, 100.0)
+    assert m2["spread_pct"] is None and m2["spread_error"] > 50
+    assert spread_metrics(96.5, 100.0)["spread_pct"] == -3.5
+
+def test_record_verified_by_reread():
+    from core.event_monitor import record_candidates, TAB, HEADER
+    cand = {"event": "lock-up", "company": "Acme", "ticker": "ACME",
+            "filed": "2026-12-22", "event_date": "2027-06-20",
+            "source": "SEC", "formula": "f"}
+    state = {"values": [HEADER], "appended": False}
+    def http(method, url, token, payload=None):
+        if "fields=sheets" in url:
+            return {"sheets": [{"properties": {"title": TAB}}]}
+        if method == "POST" and ":append" in url:
+            state["appended"] = True
+            return {}
+        if method == "GET":
+            return {"values": state["values"]}
+        return {}
+    # append accepted but row absent on reread -> not counted, named
+    n, err = record_candidates([cand], today=date(2026, 12, 23),
+                               sheet_api=lambda: ("sid", "tok", ""), http=http)
+    assert state["appended"] and n == 0 and "ACME" in err
+    # row present on reread -> verified
+    from core.event_monitor import build_row
+    state["values"] = [HEADER, build_row(cand, date(2026, 12, 23))]
+    cand2 = {**cand, "ticker": "BETA", "company": "Beta"}
+    def http2(method, url, token, payload=None):
+        if "fields=sheets" in url:
+            return {"sheets": [{"properties": {"title": TAB}}]}
+        if method == "POST" and ":append" in url:
+            state["values"] = state["values"] + payload["values"]
+            return {}
+        if method == "GET":
+            return {"values": state["values"]}
+        return {}
+    n, err = record_candidates([cand2], today=date(2026, 12, 23),
+                               sheet_api=lambda: ("sid", "tok", ""), http=http2)
+    assert n == 1 and err == ""
+    # dedupe by event_date: same candidate again -> nothing new
+    n, err = record_candidates([cand2], today=date(2026, 12, 23),
+                               sheet_api=lambda: ("sid", "tok", ""), http=http2)
+    assert n == 0 and err == ""
