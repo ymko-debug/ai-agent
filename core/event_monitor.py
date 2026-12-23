@@ -14,7 +14,7 @@ deduped. No buy verdict ever; candidates unverified until the
 filing itself is read.
 """
 from __future__ import annotations
-import json, logging
+import json, logging, re
 from datetime import date, timedelta
 from urllib.parse import quote
 import requests
@@ -36,6 +36,92 @@ QUERIES = [
 ]
 _NS, _KEY = "event_monitor", "last_weekly_scan"
 MIN_DAYS_VOLUME = 1.0
+
+
+def _parse_hits(payload, event_type):
+    out, seen = [], set()
+    for hit in (payload or {}).get("hits", {}).get("hits", []):
+        src = hit.get("_source", {})
+        names, ciks = src.get("display_names") or [], src.get("ciks") or []
+        if not names or not ciks or ciks[0] in seen:
+            continue
+        seen.add(ciks[0])
+        m = re.search(r"\(([A-Z][A-Z0-9.\-]{0,9})\)\s*\(CIK", names[0])
+        doc = str(hit.get("_id", "")).split(":", 1)
+        out.append({"company": re.sub(r"\s*\(.*$", "", names[0]).strip(),
+                    "ticker": m.group(1) if m else "",
+                    "cik": str(ciks[0]).lstrip("0"), "event": event_type,
+                    "filed": src.get("file_date", ""),
+                    "form": src.get("form", ""),
+                    "accession": src.get("adsh") or (doc[0] if doc else ""),
+                    "filename": doc[1] if len(doc) > 1 else ""})
+    return out
+
+def filing_url(c):
+    if not c.get("accession") or not c.get("filename"):
+        return ""
+    return (f"https://www.sec.gov/Archives/edgar/data/{int(c['cik'])}/"
+            f"{c['accession'].replace('-', '')}/{c['filename']}")
+
+def fetch_filing_text(c):
+    url = filing_url(c)
+    if not url:
+        return ""
+    try:
+        r = requests.get(url, headers=HEADERS, timeout=30)
+        if r.status_code != 200:
+            return ""
+        text = re.sub(r"<[^>]+>", " ", r.text)
+        return re.sub(r"\s+", " ", text)
+    except Exception:
+        return ""
+
+def parse_locked_shares(text):
+    """Locked (forced-supply) shares from prospectus lock-up section."""
+    t = text or ""
+    pats = [r"([\d,]{5,}) shares[^.]{0,120}subject to (?:the )?lock-up",
+            r"lock-up[^.]{0,160}?([\d,]{5,}) shares",
+            r"([\d,]{5,}) shares[^.]{0,120}will be subject to",
+            r"([\d,]{5,}) (?:ordinary |common )?shares[^.]{0,160}subject to[^.]{0,80}lock",
+            r"([\d,]{5,}) (?:ordinary |common )?shares subject to"]
+    for pat in pats:
+        m = re.search(pat, t, re.I)
+        if m:
+            return int(m.group(1).replace(",", ""))
+    return None
+
+def lockup_expiry(filed, days=180):
+    try:
+        return (date.fromisoformat(str(filed)[:10]) + timedelta(days=days)).isoformat()
+    except ValueError:
+        return "нема даних"
+
+def parse_deal_price(text):
+    t = text or ""
+    pats = [r"\$\s*([\d]+(?:\.\d{1,4})?) per share in cash",
+            r"cash consideration of \$\s*([\d]+(?:\.\d{1,4})?)",
+            r"\$\s*([\d]+(?:\.\d{1,4})?) in cash per share",
+            r"merger consideration[^.]{0,80}?\$\s*([\d]+(?:\.\d{1,4})?)"]
+    for pat in pats:
+        m = re.search(pat, t, re.I)
+        if m:
+            return float(m.group(1))
+    return None
+
+def parse_closing(text):
+    """Explicit outside/expected closing date only; quarters not guessed."""
+    t = text or ""
+    months = {m: i + 1 for i, m in enumerate(
+        ["january","february","march","april","may","june","july",
+         "august","september","october","november","december"])}
+    m = re.search(r"(?:outside date|expected to close)[^.]{0,120}?"
+                  r"(January|February|March|April|May|June|July|August|"
+                  r"September|October|November|December) (\d{1,2}), (20\d\d)",
+                  t, re.I)
+    if m:
+        return date(int(m.group(3)), months[m.group(1).lower()],
+                    int(m.group(2))).isoformat()
+    return None
 
 def overhang_metrics(unlock_shares, float_shares=None, avg_daily_volume=None):
     pct = (unlock_shares / float_shares * 100
@@ -93,7 +179,7 @@ def _fetch(form, phrase, start, end):
 
 def scan_candidates(days=7, today=None, fetch=None, limit=20):
     """Narrow EDGAR scan; returns candidate dicts, unverified."""
-    from core.special_situations import parse_hits
+    parse_hits = _parse_hits
     end = today or date.today()
     start = end - timedelta(days=max(1, int(days)))
     fetch = fetch or _fetch
@@ -115,30 +201,77 @@ def scan_candidates(days=7, today=None, fetch=None, limit=20):
                 return out
     return out
 
-def enrich(candidate, price_fn=None, shares_fn=None, volume_fn=None):
-    """Flow sizing: shares outstanding vs average daily volume."""
+def enrich(candidate, price_fn=None, volume_fn=None, text_fn=None,
+           today=None):
+    """Forced flow only: locked shares for lock-up; merger spread from
+    8-K deal price. Days of volume never from all shares outstanding."""
     from core.financials import _price
-    from core.special_situations import _shares_outstanding
     from core.event_calendar import _history_points
     price_fn = price_fn or _price
-    shares_fn = shares_fn or _shares_outstanding
     volume_fn = volume_fn or (lambda t: _history_points(t)[1])
+    text_fn = text_fn or fetch_filing_text
     price, ccy = price_fn(candidate["ticker"])
-    shares = shares_fn(candidate["cik"])
     adv = volume_fn(candidate["ticker"])
-    metrics = overhang_metrics(shares, shares, adv)
-    return {**candidate, "price": price, "currency": ccy,
-            "shares": shares, "avg_daily_volume": adv, **metrics}
+    text = text_fn(candidate) or ""
+    out = {**candidate, "price": price, "currency": ccy,
+           "avg_daily_volume": adv, "holder_type": holder_type(text),
+           "forced_shares": None, "deal_price": None,
+           "spread_pct": None, "annualized_pct": None,
+           "implied_probability_pct": "нема даних",
+           "event_date": candidate.get("filed", "")}
+    formulas = []
+    if candidate["event"] == "lock-up":
+        locked = parse_locked_shares(text)
+        out["forced_shares"] = locked
+        out["event_date"] = lockup_expiry(candidate.get("filed", ""))
+        formulas.append(
+            f"закінчення lock-up = дата проспекту IPO + 180 днів = "
+            f"{candidate.get('filed','')} + 180 = {out['event_date']}")
+        metrics = overhang_metrics(locked, None, adv)
+        out.update(metrics)
+        formulas.append(metrics["formula"].replace(
+            "акцій у потоці", "заблокованих акцій"))
+    elif candidate["event"] == "поглинання":
+        deal = parse_deal_price(text)
+        out["deal_price"] = deal
+        closing = parse_closing(text)
+        out["closing"] = closing
+        metrics = spread_metrics(deal, price, closing=closing,
+                                 today=today) if deal else None
+        if metrics:
+            out.update({k: metrics[k] for k in
+                        ("spread_pct", "annualized_pct",
+                         "implied_probability_pct")})
+            formulas.append(metrics["formula"])
+            if not closing:
+                formulas.append("річна дохідність: нема даних, "
+                                "дата закриття у файлі не знайдена")
+        else:
+            formulas.append("спред: нема даних, ціна угоди у 8-K "
+                            "не знайдена")
+        out["days_of_volume"] = "нема даних"
+        out["pct_of_float"] = "нема даних"
+        formulas.append("дні обсягу: нема даних, вимушений потік "
+                        "поглинання не дорівнює всім акціям в обігу")
+    else:
+        out["days_of_volume"] = "нема даних"
+        out["pct_of_float"] = "нема даних"
+        formulas.append("дні обсягу: нема даних, кількість акцій "
+                        "розподілу у файлі не знайдена")
+    out["formula"] = "; ".join(formulas)
+    return out
 
 def build_row(c, today=None):
     day = (today or date.today()).isoformat()
-    return [day, c["event"], c["company"], c["ticker"], c.get("filed", ""),
-            c.get("shares") or "нема даних",
+    return [day, c["event"], c["company"], c["ticker"], c.get("event_date") or c.get("filed", ""),
+            c.get("forced_shares") or "нема даних",
             "нема даних",  # float unknown from snippet; never guessed
             round(c["days_of_volume"], 2)
             if isinstance(c.get("days_of_volume"), float) else "нема даних",
             c.get("holder_type", "нема даних"),
-            "нема даних", "нема даних", "нема даних",
+            c.get("spread_pct") if c.get("spread_pct") is not None else "нема даних",
+            c.get("annualized_pct") if c.get("annualized_pct") is not None else "нема даних",
+            c.get("implied_probability_pct", "нема даних"),
             c.get("formula", ""), c.get("source", ""),
             "кандидат неперевірений, читати сам файл"]
 
@@ -204,7 +337,9 @@ def weekly_scan(today=None, force=False, scan=None, record=None):
         except Exception:
             logger.exception("event enrich failed %s", c.get("ticker"))
             e = {**c, "days_of_volume": "нема даних", "formula": ""}
-        if flow_gate(e.get("days_of_volume")):
+        if (isinstance(e.get("days_of_volume"), float)
+                and flow_gate(e["days_of_volume"])) or \
+                e.get("spread_pct") is not None:
             enriched.append(e)
     if not force:
         _save(today.isoformat())
@@ -219,10 +354,13 @@ def weekly_scan(today=None, force=False, scan=None, record=None):
              + (f", запис не вдався: {err}" if err else "") + "."]
     for c in enriched:
         days = c.get("days_of_volume")
+        days_txt = f"{days:.2f}" if isinstance(days, float) else "нема даних"
+        spread_txt = (f", спред {c['spread_pct']:.2f}%"
+                      if c.get("spread_pct") is not None else "")
         lines.append(f"• {c['event']}: {c['company']} ({c['ticker']}), "
-                     f"{c['form']} {c.get('filed','')}, дні обсягу: "
-                     f"{days:.2f}" if isinstance(days, float) else
-                     f"• {c['event']}: {c['company']} ({c['ticker']}), "
-                     f"{c['form']} {c.get('filed','')}, дні обсягу: нема даних")
+                     f"{c['form']} {c.get('filed','')}, дата події "
+                     f"{c.get('event_date') or c.get('filed','')}, "
+                     f"дні обсягу: {days_txt}{spread_txt}. "
+                     f"Формула: {c.get('formula','')}")
     lines.append("Кандидати неперевірені, читати сам файл. Вердикту купувати нема.")
     return "\n".join(lines)

@@ -58,3 +58,33 @@ def test_build_row_unknowns_explicit():
                      "filed": "2026-12-22", "source": "SEC"},
                     today=date(2026, 12, 23))
     assert row[7] == "нема даних" and "неперевірений" in row[14]
+
+def test_lockup_expiry_and_locked_shares():
+    from core.event_monitor import (lockup_expiry, parse_locked_shares,
+                                    parse_deal_price, enrich)
+    assert lockup_expiry("2026-12-17") == "2027-06-15"
+    assert parse_locked_shares(
+        "12,345,678 shares will be subject to lock-up agreements") == 12345678
+    assert parse_deal_price("receive $3.05 per share in cash") == 3.05
+    c = {"event": "lock-up", "company": "Acme", "ticker": "ACME",
+         "cik": "1", "filed": "2026-12-17", "form": "424B4"}
+    e = enrich(c, price_fn=lambda t: (10, "USD"),
+               volume_fn=lambda t: 1_000_000,
+               text_fn=lambda c: "5,000,000 shares subject to lock-up")
+    assert e["event_date"] == "2027-06-15"
+    assert e["days_of_volume"] == 5.0
+    assert "180" in e["formula"] and "5,000,000" in e["formula"]
+
+def test_merger_spread_not_outstanding():
+    from core.event_monitor import enrich
+    c = {"event": "поглинання", "company": "Beta", "ticker": "BETA",
+         "cik": "2", "filed": "2026-12-18", "form": "8-K"}
+    e = enrich(c, price_fn=lambda t: (96.5, "USD"),
+               volume_fn=lambda t: 1000,
+               text_fn=lambda c: ("$100.00 per share in cash. "
+                                  "Outside date March 23, 2027."),
+               today=date(2026, 12, 23))
+    assert e["deal_price"] == 100.0 and e["spread_pct"] == 3.63
+    assert e["annualized_pct"] is not None
+    assert e["days_of_volume"] == "нема даних"
+    assert "Спред =" in e["formula"]
