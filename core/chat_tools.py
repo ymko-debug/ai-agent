@@ -70,6 +70,9 @@ TOOLS = [
  {"type":"function","function":{"name":"screen_special_situations",
   "description":"Monitor special situations: recent SEC 8-K merger/spin-off/liquidation events, narrow exact-phrase filter, small caps only (market cap up to $2bn, unknown cap excluded). Candidates unverified: deal price, closing date and risk only from the filing. No buy verdict ever.",
   "parameters":{"type":"object","properties":{"days":{"type":"integer"},"limit":{"type":"integer"}},"required":[]}}},
+ {"type":"function","function":{"name":"screen_events",
+  "description":"Monitor all four event types: SEC EDGAR narrow scan for lock-up expirations (424B4), merger arbitrage (8-K/DEFM14A), spin-offs (Form 10-12B/8-K); index changes are monitored separately weekly. Large events only, flow over one day of average volume when computable, unknown flow explicit. Candidates unverified, recorded to «Події — монітор» tab on weekly scan. No buy verdict ever.",
+  "parameters":{"type":"object","properties":{"days":{"type":"integer"}},"required":[]}}},
  {"type":"function","function":{"name":"record_special_situation",
   "description":"Record one verified special situation into «Особливі ситуації» tab: company, ticker, event type, deal price, market price with date, expected closing, risk, source (the 8-K). Spread and annualized computed in code, formula in words and numbers; missing closing stays нема даних. No buy verdict.",
   "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"event_type":{"type":"string"},"deal_price":{"type":"number"},"market_price":{"type":"number"},"price_date":{"type":"string"},"closing_date":{"type":"string"},"risk":{"type":"string"},"source":{"type":"string"}},"required":["company","ticker","event_type","deal_price","market_price","source"]}}},
@@ -268,6 +271,9 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "screen_special_situations":
             from core.special_situations import screen_special_situations
             return screen_special_situations(days=int(args.get("days") or 7), limit=int(args.get("limit") or 15))
+        if name == "screen_events":
+            from core.event_monitor import weekly_scan
+            return weekly_scan(force=True) or "Монітор подій: нових великих кандидатів нема."
         if name == "record_special_situation":
             from core.special_situations import record_special_situation
             ok, msg = record_special_situation(args)

@@ -57,7 +57,8 @@ def stored_events():
                     "ticker": e["ticker"],
                     "event": f"{e['index']}: {action} (оголошено {e.get('announcement_date','?')})",
                     "impact": impact, "source": e.get("source", ""),
-                    "price_before": e.get("price_before")})
+                    "price_before": e.get("price_before"),
+                    "holder_type": "пасивні фонди"})
     return out
 
 def parse_extracted(text):

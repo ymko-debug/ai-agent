@@ -184,13 +184,21 @@ def _special_section() -> str:
         return "📐 Перевірка спредів особливих ситуацій цієї ночі не вдалася."
 
 def _event_section() -> str:
-    """Event calendar: reminder 1-2 days before, result after."""
+    """Event calendar + four-type monitor weekly scan (Monday)."""
+    parts = []
     try:
         from core.event_calendar import event_section
-        return event_section(today=_vienna_date())
+        parts.append(event_section(today=_vienna_date()))
     except Exception:
         logger.exception("nightly event calendar failed")
-        return "📅 Календар подій цієї ночі не спрацював."
+        parts.append("📅 Календар подій цієї ночі не спрацював.")
+    try:
+        from core.event_monitor import weekly_scan
+        parts.append(weekly_scan(today=_vienna_date()))
+    except Exception:
+        logger.exception("nightly event monitor failed")
+        parts.append("📅 Монітор подій цієї ночі не спрацював.")
+    return "\n\n".join(x for x in parts if x)
 
 def run_nightly() -> dict:
     if _already_completed_today():
