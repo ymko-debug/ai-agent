@@ -33,8 +33,10 @@ Bots can download files of up to 20 MB via getFile.
 import hmac
 import logging
 import os
+import threading
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Optional, Set
+from typing import Iterator, Optional, Set
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
@@ -104,6 +106,58 @@ def send_message(chat_id: int, text: str) -> None:
             logger.exception("Telegram sendMessage network error")
 
 
+def send_chat_action(chat_id: int, action: str = "typing") -> None:
+    """Show «друкує…» in the chat. Telegram keeps it for ~5 seconds,
+    so long work must repeat it (see typing_indicator). Free, no quota
+    worth mentioning; failures are logged, never raised -- the
+    indicator must not break the actual reply."""
+    try:
+        with httpx.Client(timeout=10) as client:
+            resp = client.post(
+                _api_url("sendChatAction"),
+                json={"chat_id": chat_id, "action": action},
+            )
+        if resp.status_code >= 400:
+            logger.warning(
+                "Telegram sendChatAction failed: %s %s",
+                resp.status_code, resp.text[:200],
+            )
+    except Exception:
+        logger.exception("Telegram sendChatAction network error")
+
+
+TAKEN_STATUS = "⏳ Взяв завдання, працюю…"
+
+
+@contextmanager
+def typing_indicator(chat_id: int, announce: bool = True) -> Iterator[None]:
+    """Immediate «взяв» status plus a repeating typing indicator.
+
+    Ruslana could not tell whether the bot was asleep, had taken the
+    task, or was working: all three looked identical. Now taking a
+    task is visible at once (status message) and work stays visible
+    (typing repeated every 4 s, inside Telegram's ~5 s window) until
+    the reply is sent. announce=False when a caller already sent the
+    status (voice -> text), so she does not get it twice.
+    """
+    if announce:
+        send_message(chat_id, TAKEN_STATUS)
+    stop = threading.Event()
+
+    def _repeat() -> None:
+        while not stop.is_set():
+            send_chat_action(chat_id, "typing")
+            stop.wait(4)
+
+    thread = threading.Thread(target=_repeat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+
+
 def download_telegram_file(
     file_id: str,
     filename: Optional[str] = None,
@@ -154,22 +208,24 @@ def parse_update(update: dict) -> Optional[dict]:
     }
 
 
-def process_text_and_reply(chat_id: int, user_id: int, text: str) -> None:
+def process_text_and_reply(chat_id: int, user_id: int, text: str,
+                           announce: bool = True) -> None:
     session_id = f"tg_{user_id}"
-    try:
-        save_message(session_id, "user", text)
-        result = process_user_message(
-            prompt=text,
-            session_id=session_id,
-            use_search=True,
-            provider_override="Auto (Default)",
-        )
-        answer = result.get("answer", "Sorry, I couldn't process that.")
-        save_message(session_id, "assistant", answer)
-        send_message(chat_id, answer)
-    except Exception:
-        logger.exception("Telegram text processing failed for %s", user_id)
-        send_message(chat_id, "Щось пішло не так. Спробуй, будь ласка, ще раз.")
+    with typing_indicator(chat_id, announce=announce):
+        try:
+            save_message(session_id, "user", text)
+            result = process_user_message(
+                prompt=text,
+                session_id=session_id,
+                use_search=True,
+                provider_override="Auto (Default)",
+            )
+            answer = result.get("answer", "Sorry, I couldn't process that.")
+            save_message(session_id, "assistant", answer)
+            send_message(chat_id, answer)
+        except Exception:
+            logger.exception("Telegram text processing failed for %s", user_id)
+            send_message(chat_id, "Щось пішло не так. Спробуй, будь ласка, ще раз.")
 
 
 def process_document_and_reply(
@@ -192,6 +248,13 @@ def process_document_and_reply(
         )
         return
 
+    with typing_indicator(chat_id):
+        _process_pdf_and_reply(chat_id, session_id, file_id,
+                               display_name, caption)
+
+
+def _process_pdf_and_reply(chat_id, session_id, file_id, display_name,
+                           caption) -> None:
     try:
         filepath = download_telegram_file(file_id, filename=display_name)
     except Exception:
@@ -255,17 +318,19 @@ def transcribe_voice(file_id: str) -> str:
 
 
 def process_voice_and_reply(chat_id: int, user_id: int, file_id: str) -> None:
-    try:
-        text = transcribe_voice(file_id)
-    except Exception:
-        logger.exception("Voice transcription failed for %s", user_id)
-        send_message(chat_id, "Не вдалося розпізнати голосове. Спробуй ще раз або напиши текстом.")
-        return
-    if not text:
-        send_message(chat_id, "Голосове порожнє, нічого не розчув.")
-        return
-    send_message(chat_id, f"🎙 Почув: «{text}»")
-    process_text_and_reply(chat_id, user_id, text)
+    with typing_indicator(chat_id):
+        try:
+            text = transcribe_voice(file_id)
+        except Exception:
+            logger.exception("Voice transcription failed for %s", user_id)
+            send_message(chat_id, "Не вдалося розпізнати голосове. Спробуй ще раз або напиши текстом.")
+            return
+        if not text:
+            send_message(chat_id, "Голосове порожнє, нічого не розчув.")
+            return
+        send_message(chat_id, f"🎙 Почув: «{text}»")
+        # Status already sent above; typing continues in the inner call.
+        process_text_and_reply(chat_id, user_id, text, announce=False)
 
 
 COMMANDS = {
@@ -288,15 +353,16 @@ HELP_TEXT = ("Що я вмію:\n"
 def process_improve_and_reply(chat_id: int) -> None:
     """«/improve» — improvement review only when Ruslana presses it.
     No daily schedule; NVIDIA is called only here."""
-    try:
-        from core.background import run_background
-        result = run_background(trigger="improve")
-        text = result.get("text") or "Перевірку відкладено."
-    except Exception:
-        logger.exception("/improve failed")
-        text = ("Перевірка не вдалася, нічого не змінилося. "
-                "Спробуй /improve ще раз пізніше.")
-    send_message(chat_id, text)
+    with typing_indicator(chat_id):
+        try:
+            from core.background import run_background
+            result = run_background(trigger="improve")
+            text = result.get("text") or "Перевірку відкладено."
+        except Exception:
+            logger.exception("/improve failed")
+            text = ("Перевірка не вдалася, нічого не змінилося. "
+                    "Спробуй /improve ще раз пізніше.")
+        send_message(chat_id, text)
 
 
 def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:

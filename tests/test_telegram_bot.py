@@ -80,12 +80,13 @@ def test_document_flow_answers_caption_question(tmp_path):
          patch.object(telegram_bot, "_summarize_document_text",
                       return_value="Дедлайн — 20 грудня 2026.") as summarise, \
          patch.object(telegram_bot, "_save_history_best_effort"), \
+         patch.object(telegram_bot, "send_chat_action"), \
          patch.object(telegram_bot, "send_message",
                       side_effect=lambda chat_id, text: sent.append(text)):
         telegram_bot.process_document_and_reply(
             222, 111, "f-1", "contract.pdf", "Який тут дедлайн?", "application/pdf"
         )
-    assert sent == ["Дедлайн — 20 грудня 2026."]
+    assert sent == [telegram_bot.TAKEN_STATUS, "Дедлайн — 20 грудня 2026."]
     assert summarise.call_args[0][1] == "Який тут дедлайн?"
 
 
@@ -128,3 +129,57 @@ def test_parse_voice_update():
                      "voice": {"file_id": "abc", "duration": 5}}}
     p = parse_update(u)
     assert p["voice"]["file_id"] == "abc"
+
+
+def test_text_flow_announces_taken_then_answers():
+    sent, actions = [], []
+    with patch.object(telegram_bot, "save_message"), \
+         patch.object(telegram_bot, "process_user_message",
+                      return_value={"answer": "Готово."}), \
+         patch.object(telegram_bot, "send_chat_action",
+                      side_effect=lambda cid, a="typing": actions.append(a)), \
+         patch.object(telegram_bot, "send_message",
+                      side_effect=lambda cid, text: sent.append(text)):
+        telegram_bot.process_text_and_reply(222, 111, "привіт")
+    assert sent == [telegram_bot.TAKEN_STATUS, "Готово."]
+    assert actions and all(a == "typing" for a in actions)
+
+
+def test_typing_repeats_every_4s_and_stops():
+    import time
+    calls = []
+    with patch.object(telegram_bot, "send_message"), \
+         patch.object(telegram_bot, "send_chat_action",
+                      side_effect=lambda cid, a="typing": calls.append(time.monotonic())):
+        with telegram_bot.typing_indicator(222):
+            time.sleep(0.05)
+    assert len(calls) == 1  # immediate, then every 4 s
+    # announce=False sends no status (voice -> text path)
+    sent = []
+    with patch.object(telegram_bot, "send_chat_action"), \
+         patch.object(telegram_bot, "send_message",
+                      side_effect=lambda cid, text: sent.append(text)):
+        with telegram_bot.typing_indicator(222, announce=False):
+            pass
+    assert sent == []
+
+
+def test_send_chat_action_posts_typing(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    resp = MagicMock(status_code=200)
+    client = MagicMock()
+    client.post.return_value = resp
+    client.__enter__.return_value = client
+    client.__exit__.return_value = False
+    with patch.object(telegram_bot.httpx, "Client", return_value=client):
+        telegram_bot.send_chat_action(222)
+    url, kwargs = client.post.call_args[0][0], client.post.call_args[1]
+    assert url.endswith("/sendChatAction")
+    assert kwargs["json"] == {"chat_id": 222, "action": "typing"}
+
+
+def test_send_chat_action_failure_never_raises(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    with patch.object(telegram_bot.httpx, "Client",
+                      side_effect=RuntimeError("down")):
+        telegram_bot.send_chat_action(222)  # must not raise
