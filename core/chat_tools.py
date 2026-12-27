@@ -97,6 +97,18 @@ TOOLS = [
  {"type":"function","function":{"name":"run_in_sandbox",
   "description":"Run Python code in an isolated E2B sandbox (fresh machine per call, 60s limit, no internet) and get stdout/stderr/result/error back. Use to reproduce an error, test a fix, or check a calculation before claiming it works - pass test/fake data inside the code. The sandbox has NO access to API keys, the Google Sheet or Telegram, and nothing you run there changes the main code: a patch to the main code is only with Ruslana's word, after you show her the change and the sandbox test result.",
   "parameters":{"type":"object","properties":{"code":{"type":"string","description":"self-contained Python code, print() what you want to see"},"timeout_seconds":{"type":"integer","description":"optional, max 60"}},"required":["code"]}}},
+ {"type":"function","function":{"name":"edgar_filings",
+  "description":"Recent SEC EDGAR filings for a US ticker from the primary source (no key): date, form (10-K/10-Q/8-K/4/13F...), period, accession number and direct link to the filing document. Optional forms filter comma-separated, e.g. '8-K,10-Q'. Use to verify a figure or event in the filing itself and to put a primary-source link beside every key figure. Unknown ticker is an explicit error, never guess a CIK.",
+  "parameters":{"type":"object","properties":{"symbol":{"type":"string"},"forms":{"type":"string"},"limit":{"type":"integer"}},"required":["symbol"]}}},
+ {"type":"function","function":{"name":"edgar_insider",
+  "description":"Latest insider transactions (Form 4) for a US ticker parsed from SEC EDGAR ownership XML: owner, date, transaction code in words, shares, price, amount formula, filing link. Only open-market purchases (code P), especially a cluster of several insiders, are a buying signal; grants, option exercises and tax withholding are named as such and are not signals. Context for finalists and event cases, never a buy verdict alone.",
+  "parameters":{"type":"object","properties":{"symbol":{"type":"string"},"limit":{"type":"integer"}},"required":["symbol"]}}},
+ {"type":"function","function":{"name":"edgar_search",
+  "description":"SEC EDGAR full-text search over recent filings (primary source, no key): exact phrase, optional forms filter (e.g. '8-K'), days back. Returns filing date, form, company and direct link. Candidates unverified: read the filing itself before any conclusion. Use to find dated catalysts and forced-flow events early, before price moves. No buy verdict.",
+  "parameters":{"type":"object","properties":{"query":{"type":"string"},"forms":{"type":"string"},"days":{"type":"integer"},"limit":{"type":"integer"}},"required":["query"]}}},
+ {"type":"function","function":{"name":"fred_macro",
+  "description":"Official macro data from FRED (Federal Reserve Bank of St. Louis, primary source). No series argument: curated snapshot (10y/2y yields, yield curve, high-yield spread, unemployment, CPI, fed funds, VIX, financial conditions, jobless claims) with dates, changes and links. With series: one series by FRED code (DGS10, UNRATE...) or alias (10y, curve, hy_spread, unemployment, cpi, vix...), latest value, previous, change formula. Thermometer for cycle phase and entry timing, never company choice. Needs FRED_API_KEY in the environment; without it the tool says so and returns no numbers -- never invent macro figures.",
+  "parameters":{"type":"object","properties":{"series":{"type":"string"},"limit":{"type":"integer"}}}}},
  {"type":"function","function":{"name":"add_correction",
   "description":"Save a correction/rule Ruslana gives about how you should work, into the corrections journal.",
   "parameters":{"type":"object","properties":{"rule":{"type":"string"}},"required":["rule"]}}},
@@ -334,6 +346,28 @@ def _run_inner(name: str, args: dict) -> str:
             from core.sandbox import run_in_sandbox
             return run_in_sandbox(str(args.get("code", "")),
                                   args.get("timeout_seconds"))
+        if name == "edgar_filings":
+            from core.edgar_fred import edgar_filings
+            return edgar_filings(str(args.get("symbol", "")),
+                                 forms=str(args.get("forms", "")),
+                                 limit=int(args.get("limit") or 10))
+        if name == "edgar_insider":
+            from core.edgar_fred import edgar_insider
+            return edgar_insider(str(args.get("symbol", "")),
+                                 limit=int(args.get("limit") or 10))
+        if name == "edgar_search":
+            from core.edgar_fred import edgar_search
+            return edgar_search(str(args.get("query", "")),
+                                forms=str(args.get("forms", "")),
+                                days=int(args.get("days") or 30),
+                                limit=int(args.get("limit") or 10))
+        if name == "fred_macro":
+            from core.edgar_fred import fred_series, fred_snapshot
+            series = str(args.get("series", "")).strip()
+            if series:
+                return fred_series(series,
+                                   limit=int(args.get("limit") or 5))
+            return fred_snapshot()
         if name == "add_correction":
             from core.corrections import handle_correction_command
             r = handle_correction_command("поправка: " + str(args.get("rule","")))
