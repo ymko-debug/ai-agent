@@ -78,11 +78,17 @@ def parse_extracted(text):
             continue
         if r.get("action") not in ("addition", "deletion") or not r.get("ticker"):
             continue
+        # Deep Research 27 Dec 2026: direct additions worked (+4.33% median
+        # 2011-21), migrations did not (-1.66%). Kind only from source text.
+        kind = str(r.get("kind", "unknown")).lower()
+        if kind not in ("direct", "migration", "unknown"):
+            kind = "unknown"
         out.append({"index": str(r.get("index", "")), "company": str(r.get("company", "")),
                     "ticker": str(r["ticker"]).upper(), "action": r["action"],
                     "announcement_date": ann.isoformat(),
                     "effective_date": eff.isoformat(),
                     "forced_buying": str(r.get("forced_buying", "")),
+                    "kind": kind,
                     "source": str(r.get("source", ""))})
     return out
 
@@ -137,7 +143,11 @@ def weekly_check(today=None, search=None, llm=None, force=False):
         "публічно оголошені зміни індексів з майбутньою датою набуття чинності. "
         "Нічого не вигадуй; якщо дати або тікера нема в тексті — пропускай. "
         "Відповідь ТІЛЬКИ JSON-масив об'єктів: index, company, ticker, "
-        "action (addition/deletion), announcement_date (YYYY-MM-DD), "
+        "action (addition/deletion), kind (direct якщо компанія входить "
+        "ззовні системи індексів, migration якщо переходить між індексами "
+        "однієї родини, наприклад S&P 400 у S&P 500 або Russell 2000 у "
+        "1000, unknown якщо з тексту не видно; не гадай), "
+        "announcement_date (YYYY-MM-DD), "
         "effective_date (YYYY-MM-DD), forced_buying (оцінка потоків ТІЛЬКИ "
         "якщо є в джерелі, інакше \"\"), source (URL). Порожній масив, якщо нема.\n\n"
         + "\n\n".join(blocks))
@@ -162,9 +172,16 @@ def weekly_check(today=None, search=None, llm=None, force=False):
         return ""
     lines = ["📅 Нові оголошені зміни індексів (публічні джерела):"]
     for e in added:
+        kind_ua = {"direct": "пряме включення", "migration": "міграція, ігноруємо за дослідженням 27.12.2026",
+                   "unknown": "тип невідомий з джерела"}.get(e.get("kind", "unknown"), "тип невідомий")
+        note = ""
+        if e["action"] == "addition" and e.get("kind") == "direct":
+            note = " Кандидат події тільки якщо FlowRatio ≥ 2,0, вхід у день оголошення."
+        if e["action"] == "deletion":
+            note = " Після дати чинності перевірити через звичайні цінні ворота, не автоматична купівля."
         lines.append(f"• {e['index']}: {e['company']} ({e['ticker']}) "
-                     f"{'входить' if e['action']=='addition' else 'виходить'}, "
+                     f"{'входить' if e['action']=='addition' else 'виходить'} ({kind_ua}), "
                      f"оголошено {e['announcement_date']}, чинність "
-                     f"{e['effective_date']}. Джерело: {e['source']}")
+                     f"{e['effective_date']}.{note} Джерело: {e['source']}")
     lines.append("Нагадаю за 2 і 1 день до дати. Це календар потоків, не рекомендація купувати.")
     return "\n".join(lines)

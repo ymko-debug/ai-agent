@@ -22,3 +22,12 @@ def test_merge_dedupes_and_skips_past():
 
 def test_weekly_check_only_monday():
     assert weekly_check(date(2026, 12, 22)) == ""  # Tuesday
+
+
+def test_kind_direct_migration_unknown():
+    sample = """[
+    {"index":"S&P 500","company":"Direct Co","ticker":"DIR","action":"addition","kind":"direct","announcement_date":"2027-01-04","effective_date":"2027-01-11","source":"x"},
+    {"index":"S&P 500","company":"Mig Co","ticker":"MIG","action":"addition","kind":"migration","announcement_date":"2027-01-04","effective_date":"2027-01-11","source":"x"},
+    {"index":"S&P 500","company":"Odd Co","ticker":"ODD","action":"deletion","kind":"guess","announcement_date":"2027-01-04","effective_date":"2027-01-11","source":"x"}]"""
+    rows = parse_extracted(sample)
+    assert [r["kind"] for r in rows] == ["direct", "migration", "unknown"]
