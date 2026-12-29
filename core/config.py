@@ -54,7 +54,7 @@ TASK_MODEL_MAP = {
 
 # ── Shared limits ─────────────────────────────────────────────────────────────
 MAX_TOKENS           = 4096
-HISTORY_LIMIT        = 6
+HISTORY_LIMIT        = 12  # was 6: after sleep the agent lost the thread
 HISTORY_DISPLAY_LIMIT = 200  # Show full history in UI (Tasks 2 & 5 requirement)
 DAILY_CALL_LIMIT     = 200
 MAX_HISTORY_CHARS    = 40000  # Scale with scrape limit

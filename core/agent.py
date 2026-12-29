@@ -348,12 +348,16 @@ def _process_user_message(
 def process_user_message(prompt, session_id, use_search=True,
                          provider_override=None):
     """Entry point. Marks live-conversation activity so daytime
-    background work yields while Ruslana is talking to the agent."""
+    background work yields while Ruslana is talking to the agent.
+    One task at a time per session, in arrival order: parallel tasks
+    overwrote each other's sheet writes (29 Dec 2026, row 32)."""
+    from core.session_continuity import session_turn
     from core.signals import conversation_finished, conversation_started
-    conversation_started()
-    try:
-        return _process_user_message(
-            prompt=prompt, session_id=session_id, use_search=use_search,
-            provider_override=provider_override)
-    finally:
-        conversation_finished()
+    with session_turn(session_id):
+        conversation_started()
+        try:
+            return _process_user_message(
+                prompt=prompt, session_id=session_id, use_search=use_search,
+                provider_override=provider_override)
+        finally:
+            conversation_finished()

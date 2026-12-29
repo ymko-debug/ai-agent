@@ -582,6 +582,39 @@ def load_history(session_id: str, limit: int):
             rows = cur.fetchall()
             return [{"role": r, "content": c} for r, c in reversed(rows)]
 
+def load_recent_messages(session_id: str, limit: int = 16):
+    """Recent messages with timestamps, oldest first — the continuity
+    block reads these on every turn so context survives sleep."""
+    with DbConn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT role, content, timestamp FROM conversations "
+                "WHERE session_id=%s ORDER BY id DESC LIMIT %s",
+                (session_id, limit),
+            )
+            rows = cur.fetchall()
+            return [{"role": r, "content": c,
+                     "timestamp": ts.strftime("%d.%m %H:%M") if ts else ""}
+                    for r, c, ts in reversed(rows)]
+
+def claim_telegram_update(update_id: int) -> bool:
+    """Persistent webhook dedupe. The in-memory seen-set dies with the
+    process, so a redelivery after Render sleep ran the task twice.
+    Returns True the first time an update_id is claimed."""
+    with DbConn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS telegram_updates ("
+                "update_id BIGINT PRIMARY KEY, "
+                "seen_at TIMESTAMP NOT NULL DEFAULT NOW())"
+            )
+            cur.execute(
+                "INSERT INTO telegram_updates (update_id) VALUES (%s) "
+                "ON CONFLICT (update_id) DO NOTHING RETURNING update_id",
+                (update_id,),
+            )
+            return cur.fetchone() is not None
+
 def _delete_oldest_messages(session_id: str, count: int):
     """Delete oldest messages for a session to prevent context overflow."""
     with DbConn() as conn:

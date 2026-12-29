@@ -86,6 +86,11 @@ def build_system_prompt(session_id: str, current_query: str = "", memory_types: 
     # every system prompt, like AGENTS.md. Stored but not injected, they
     # would only surface if the model happened to call a tool.
     rules_mem = format_memory_by_namespace(["corrections", "notes"])
+    # Session continuity: last tasks from the DB on every turn, so after
+    # sleep/restart the agent restores context instead of claiming it
+    # does not see the previous session (29 Dec 2026).
+    from core.session_continuity import build_continuity_block
+    continuity = build_continuity_block(session_id)
     try:
         from core.db import get_core_memory as _gcm
         _skills = _gcm("skills")
@@ -115,7 +120,8 @@ def build_system_prompt(session_id: str, current_query: str = "", memory_types: 
         pass
     return (soul + "\n\n" if soul else "") + \
         (("## Журнал поправок і мої нотатки\n" + rules_mem + "\n\n")
-         if rules_mem else "") + SYSTEM_PROMPT.format(
+         if rules_mem else "") + \
+        ((continuity + "\n\n") if continuity else "") + SYSTEM_PROMPT.format(
         actions_list    = build_actions_list(),
         user_memory     = user_mem or "",           # Lever 2B: empty string, not label
         task_memory     = task_mem or "",            # Lever 2B: empty string, not label

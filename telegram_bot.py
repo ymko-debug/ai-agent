@@ -43,6 +43,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
 from core.agent import process_user_message
 from core.db import save_message
+from core.session_continuity import session_turn
 from whatsapp import (
     UPLOAD_DIR,
     _chunk,
@@ -211,7 +212,9 @@ def parse_update(update: dict) -> Optional[dict]:
 def process_text_and_reply(chat_id: int, user_id: int, text: str,
                            announce: bool = True) -> None:
     session_id = f"tg_{user_id}"
-    with typing_indicator(chat_id, announce=announce):
+    # One task at a time, arrival order, save inside the turn: parallel
+    # tasks overwrote each other's sheet row (29 Dec 2026).
+    with session_turn(session_id), typing_indicator(chat_id, announce=announce):
         try:
             save_message(session_id, "user", text)
             result = process_user_message(
@@ -248,7 +251,7 @@ def process_document_and_reply(
         )
         return
 
-    with typing_indicator(chat_id):
+    with session_turn(session_id), typing_indicator(chat_id):
         _process_pdf_and_reply(chat_id, session_id, file_id,
                                display_name, caption)
 
@@ -350,10 +353,10 @@ HELP_TEXT = ("Що я вмію:\n"
              "• Надішли PDF файлом — прочитаю і підсумую")
 
 
-def process_improve_and_reply(chat_id: int) -> None:
+def process_improve_and_reply(chat_id: int, user_id: int = None) -> None:
     """«/improve» — improvement review only when Ruslana presses it.
     No daily schedule; NVIDIA is called only here."""
-    with typing_indicator(chat_id):
+    with session_turn(f"tg_{user_id or chat_id}"), typing_indicator(chat_id):
         try:
             from core.background import run_background
             result = run_background(trigger="improve")
@@ -398,7 +401,7 @@ def queue_update(background_tasks: BackgroundTasks, update: dict) -> None:
     elif parsed["text"].strip().split()[0].lower().split("@")[0] in COMMANDS if parsed["text"].strip() else False:
         cmd = parsed["text"].strip().split()[0].lower().split("@")[0]
         if cmd == "/improve":
-            background_tasks.add_task(process_improve_and_reply, chat_id)
+            background_tasks.add_task(process_improve_and_reply, chat_id, user_id)
         elif cmd == "/help":
             background_tasks.add_task(send_message, chat_id, HELP_TEXT)
         else:
@@ -448,6 +451,15 @@ async def receive_update(request: Request, background_tasks: BackgroundTasks):
         if len(_seen_update_ids) > 1000:
             _seen_update_ids.clear()
             _seen_update_ids.add(update_id)
+        # The in-memory set dies on sleep; a Telegram redelivery after
+        # wake would run the task twice. Claim it in Postgres too.
+        try:
+            from core.db import claim_telegram_update
+            if not claim_telegram_update(update_id):
+                return Response(status_code=200)
+        except Exception:
+            logger.warning("persistent telegram dedupe unavailable",
+                           exc_info=True)
 
     # Answer Telegram immediately; the work runs after the 200.
     queue_update(background_tasks, update)
