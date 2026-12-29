@@ -39,7 +39,9 @@ QUERIES = [
 ]
 _NS, _KEY = "event_monitor", "last_weekly_scan"
 MIN_DAYS_VOLUME = 1.0
-SPREAD_MIN_PCT, SPREAD_MAX_PCT = -20.0, 50.0  # outside: reading error, never published
+# Spread bounds live in one place (special_situations): outside
+# -20%..+50% is a reading/data error, never published.
+from core.special_situations import SPREAD_MIN_PCT, SPREAD_MAX_PCT
 
 
 def _parse_hits(payload, event_type):

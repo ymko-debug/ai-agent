@@ -12,6 +12,10 @@ formulas in words and numbers:
   annualized % = spread % / years to closing
 No buy verdict ever. Weekly spread check re-reads the tab, refreshes
 price/spread/annualized/check date in place; nightly Mondays only.
+Spread guard (29 Dec 2026, SPWH 983% from a stale price): market
+price is always fetched live at record time and stamped today, a
+passed-in price is never trusted; a spread outside -20%..+50% is a
+data/reading error, never recorded or published.
 """
 from __future__ import annotations
 import logging, os, re
@@ -27,6 +31,8 @@ HEADER = ["Дата запису","Компанія","Тікер","Тип под
 HEADERS = {"User-Agent": "personal-research-agent contact@example.com"}
 EFTS = "https://efts.sec.gov/LATEST/search-index"
 MAX_MARKET_CAP = 2_000_000_000
+# Single source for both monitors: outside = data/reading error.
+SPREAD_MIN_PCT, SPREAD_MAX_PCT = -20.0, 50.0
 PHRASES = [
     ("поглинання", '"Agreement and Plan of Merger" "per share in cash"'),
     ("спін-оф", '"spin-off" "distribution date"'),
@@ -69,6 +75,36 @@ def spread_math(deal_price, market_price, closing=None, today=None):
     return {"spread_pct": round(spread, 2),
             "annualized_pct": round(annualized, 2) if annualized is not None else None,
             "years": round(years, 3) if years else None, "formula": formula}
+
+def spread_guard(math):
+    """'' if spread is publishable, else explicit data-error text."""
+    if math is None:
+        return ""
+    if SPREAD_MIN_PCT <= math["spread_pct"] <= SPREAD_MAX_PCT:
+        return ""
+    return (f"спред аномальний: пораховано {math['spread_pct']:.1f}% "
+            f"поза межами {SPREAD_MIN_PCT:g}%..{SPREAD_MAX_PCT:g}% — "
+            f"помилка даних (застаріла ціна або не та ціна угоди), "
+            f"не публікую")
+
+def resolve_market_price(args, today=None, price_fn=None):
+    """Live market price + today's date; passed-in price never used.
+
+    Returns (args_with_live_price, '') or (None, error). No live USD
+    price -> no record: a stale price is how SPWH got a 983% spread.
+    """
+    if price_fn is None:
+        from core.financials import _price as price_fn
+    ticker = str(args.get("ticker", "")).strip()
+    price, ccy = price_fn(ticker)
+    if not price or ccy != "USD":
+        return None, (f"живу ціну {ticker} у USD не отримав "
+                      f"(валюта: {ccy or 'нема даних'}) — не записую "
+                      f"за переданою/застарілою ціною")
+    out = dict(args)
+    out["market_price"] = float(price)
+    out["price_date"] = (today or date.today()).isoformat()
+    return out, ""
 
 def small_cap(price, shares, cap=MAX_MARKET_CAP):
     try:
@@ -188,6 +224,9 @@ def build_row(args, today=None):
                        args.get("closing_date"), today=today)
     if math is None:
         return None, "нема ціни угоди або ціни ринку — спред не порахувати"
+    guard = spread_guard(math)
+    if guard:
+        return None, guard + "; рядок не записую, перевір ціни"
     day = (today or date.today()).isoformat()
     # Numbers stay numbers: as text with USER_ENTERED, Sheets parsed
     # deal price 3.05 as the date-like "03.05" (21 Dec 2026, SPWH row).
@@ -206,6 +245,9 @@ def record_special_situation(args) -> tuple[bool, str]:
     if not str(args.get("company", "")).strip() or \
             not str(args.get("ticker", "")).strip():
         return False, "нема компанії або тікера — не записую"
+    args, err = resolve_market_price(args)
+    if err:
+        return False, err
     row, err = build_row(args)
     if row is None:
         return False, err
@@ -264,6 +306,11 @@ def check_special_spreads(today=None) -> str:
                            today=day) if price else None
         if not math:
             lines.append(f"{v[1]} ({ticker}): ціну не отримав, рядок не чіпав")
+            continue
+        guard = spread_guard(math)
+        if guard:
+            lines.append(f"{v[1]} ({ticker}): ціна {price}, {guard}; "
+                         f"рядок не чіпав")
             continue
         try:
             v[4] = float(str(deal).replace(",", "."))
