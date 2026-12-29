@@ -35,6 +35,9 @@ TOOLS = [
  {"type":"function","function":{"name":"price_history",
   "description":"Price history and dividends for ONE ticker WITH exchange suffix (e.g. LULU, 2193.T, 1999.F for SAITA Fukuoka, 5979.N Nagoya): last close with date, min/max over 1y and 2y with dates, dividends (date, amount per share; empty list means none paid), splits, trading days, source and request time, plus compact fields computed in code: ma50/ma200 (50/200-day average close), above_ma50/above_ma200 (last close above that average, for market breadth on a fixed sample with date and composition), ret_1m_pct/ret_3m_pct/ret_6m_pct (percent return over ~21/63/126 trading days; sector relative strength = sector ETF ret minus SPY ret). Too few trading days -> that field is null with a warning, never a short average. Yahoo Finance chart range=2y; closes are split-adjusted by Yahoo. Use when Ruslana asks how a price moved over a year/two, its range, or dividend history. No data is an explicit error, never zeros; stale last close carries a warning, repeat it.",
   "parameters":{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}}},
+ {"type":"function","function":{"name":"cftc_positioning",
+  "description":"CFTC Commitments of Traders positioning from the OFFICIAL primary source (publicreporting.cftc.gov, Legacy Futures Only dataset 6dca-aqww, no token): non-commercial (large speculators/funds) long, short, net = long - short computed in code, net as % of open interest, change vs previous report, commercial net, report date and age. Positions are as of Tuesday, published Friday, so repeat the report date and any staleness warning. market: sp500 (default, E-mini S&P 500), gold, euro, yen. Use for the capital-flows/CFTC block of the night report instead of web search or aggregators; if the tool errors, say so honestly, never invent positioning figures.",
+  "parameters":{"type":"object","properties":{"market":{"type":"string","enum":["sp500","gold","euro","yen"]}}}}},
  {"type":"function","function":{"name":"list_memory",
   "description":"Show what is stored in your memory, grouped by shelf (user/agent/task/research/corrections). Use when Ruslana asks what you remember or to show memory.",
   "parameters":{"type":"object","properties":{}}}},
@@ -180,6 +183,9 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "price_history":
             from core.price_history import price_history
             return price_history(str(args.get("symbol", "")))
+        if name == "cftc_positioning":
+            from core.cftc_cot import cftc_positioning
+            return cftc_positioning(str(args.get("market", "sp500")))
         if name == "list_memory":
             from core.db import get_core_memory
             rows = get_core_memory()
