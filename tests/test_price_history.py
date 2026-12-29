@@ -43,7 +43,9 @@ def test_lulu_no_dividends_empty_list():
     assert out["range_1y"]["min"] == 80.0  # 2025 point outside 1y
     assert out["range_1y"]["max"] == 92.37
     assert out["dividends"] == [] and out["splits"] == []
-    assert out["trading_days"] == 3 and out["warnings"] == []
+    assert out["trading_days"] == 3
+    assert any("200 днів" in w for w in out["warnings"])
+    assert out["ma50"] is None and out["above_ma200"] is None
 
 
 def test_cookpad_dividends_and_split():
@@ -127,3 +129,33 @@ def test_tool_registered_and_dispatches():
 def test_empty_symbol_explicit_error():
     out = ph.price_history("  ")
     assert "Помилка" in out and "тікер порожній" in out
+
+
+
+def test_compact_breadth_and_rs_fields():
+    # 300 daily points rising 1.0 -> 300.0, computed in code, no raw series.
+    from datetime import date, timedelta
+    start = date(2025, 10, 1)
+    pts = []
+    for i in range(300):
+        d = start + timedelta(days=i)
+        pts.append((_ts(d.year, d.month, d.day), float(i + 1)))
+    out = ph.parse_chart_payload("SPY", _payload(pts),
+                                 now=datetime(2026, 8, 1, tzinfo=timezone.utc))
+    assert "closes" not in out and "closes_dates" not in out
+    assert out["ma50"] == sum(range(251, 301)) / 50
+    assert out["ma200"] == sum(range(101, 301)) / 200
+    assert out["above_ma50"] is True and out["above_ma200"] is True
+    assert out["ret_1m_pct"] == round((300.0 / 279.0 - 1) * 100, 2)
+    assert out["ret_3m_pct"] == round((300.0 / 237.0 - 1) * 100, 2)
+    assert out["ret_6m_pct"] == round((300.0 / 174.0 - 1) * 100, 2)
+    assert out["warnings"] == []
+
+
+def test_short_series_null_fields_and_warns():
+    pts = [(_ts(2026, 12, 15), 10.0), (_ts(2026, 12, 18), 11.0)]
+    out = ph.parse_chart_payload("LULU", _payload(pts), now=NOW)
+    assert out["ma50"] is None and out["ma200"] is None
+    assert out["above_ma50"] is None and out["above_ma200"] is None
+    assert out["ret_1m_pct"] is None and out["ret_6m_pct"] is None
+    assert any("200 днів" in w for w in out["warnings"])

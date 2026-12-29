@@ -91,11 +91,42 @@ def parse_chart_payload(symbol: str, payload: dict, now: datetime | None = None)
     if age_days > 7:
         warnings.append(f"старі дані: останнє закриття {last_date.isoformat()}, "
                         f"йому {age_days} днів")
+    # Compact breadth / relative-strength fields computed in code, so the
+    # model never averages raw closes itself (50 tickers x 260 closes would
+    # flood its context and invite arithmetic errors). Breadth: last close
+    # vs its 50/200-day average on a fixed sample. Sector RS: sector ETF
+    # return minus SPY return over 1/3/6 months (~21/63/126 trading days).
+    # Too few points -> field is None plus a warning, never a short average
+    # passed off as a full one.
+    closes_only = [c for _, c in points]
+
+    def _ma(days):
+        if len(closes_only) < days:
+            warnings.append(f"середню за {days} днів не порахувати чесно: "
+                            f"лише {len(closes_only)} торгових днів")
+            return None
+        return round(sum(closes_only[-days:]) / days, 4)
+
+    def _ret_pct(trading_days):
+        if len(closes_only) < trading_days + 1:
+            warnings.append(f"прибуток за {trading_days} торгових днів не "
+                            f"порахувати чесно: лише {len(closes_only)} днів")
+            return None
+        return round((closes_only[-1] / closes_only[-trading_days - 1] - 1) * 100, 2)
+
+    ma50, ma200 = _ma(50), _ma(200)
     return {
         "symbol": symbol,
         "currency": meta.get("currency", ""),
         "last_price": last_price,
         "last_date": last_date.isoformat(),
+        "ma50": ma50,
+        "ma200": ma200,
+        "above_ma50": None if ma50 is None else last_price > ma50,
+        "above_ma200": None if ma200 is None else last_price > ma200,
+        "ret_1m_pct": _ret_pct(21),
+        "ret_3m_pct": _ret_pct(63),
+        "ret_6m_pct": _ret_pct(126),
         "range_1y": ext_1y,
         "range_2y": ext_2y,
         "dividends": dividends,
