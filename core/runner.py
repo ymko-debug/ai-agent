@@ -5,7 +5,8 @@ One loop for every model lane, routed by task type in code (Ruslana,
 (Kimi fallback); analytical work — sheet checks for duplicates and
 order, company разбор with a conclusion, comparisons, thesis checks,
 run-log error analysis, improvement proposals, document synthesis —
-goes to NVIDIA Nemotron first, GLM fallback, Kimi last. A long
+goes to Kimi K3.1 Pro first (NVIDIA catalog, switched from Nemotron
+2026-12-30), GLM fallback, Nemotron last. A long
 analysis is acceptable, a wrong one is not. The fallback also gets
 tools, not text only. Guards in code, not in hope:
 empty answer = failure and lane switch; printed tool calls executed
@@ -96,7 +97,8 @@ def classify_task(text: str) -> str:
 
 def lanes_for(task_type: str) -> list:
     from core.config import (OPENROUTER_API_KEY, OPENROUTER_MODEL_AGENTIC,
-                             NVIDIA_API_KEY, NVIDIA_CHAT_MODEL, NVIDIA_MODEL)
+                             NVIDIA_API_KEY, NVIDIA_ANALYTICAL_MODEL,
+                             NVIDIA_CHAT_MODEL, NVIDIA_MODEL)
     glm = ({"label": f"OpenRouter/{OPENROUTER_MODEL_AGENTIC.split('/')[-1]}",
             "kind": "glm", "model": OPENROUTER_MODEL_AGENTIC,
             "base_url": "https://openrouter.ai/api/v1",
@@ -107,12 +109,18 @@ def lanes_for(task_type: str) -> list:
                  "api_key": NVIDIA_API_KEY, "timeout": 180}
                 if NVIDIA_API_KEY else None)
     kimi = ({"label": "NVIDIA/Kimi", "kind": "kimi",
-             "model": NVIDIA_CHAT_MODEL,
+             "model": (NVIDIA_ANALYTICAL_MODEL
+                       if task_type == "analytical"
+                       else NVIDIA_CHAT_MODEL),
              "base_url": "https://integrate.api.nvidia.com/v1",
-             "api_key": NVIDIA_API_KEY} if NVIDIA_API_KEY else None)
-    # Analytical: Nemotron thinks long, GLM is the fallback, Kimi last.
-    # Fast: GLM answers now, Kimi fallback — as before this routing.
-    order = ([nemotron, glm, kimi] if task_type == "analytical"
+             "api_key": NVIDIA_API_KEY,
+             # Analytical Kimi thinks long like Nemotron did; fast
+             # fallback keeps the 90s default so chat never hangs.
+             "timeout": 180 if task_type == "analytical" else 90}
+            if NVIDIA_API_KEY else None)
+    # Analytical: Kimi K3.1 Pro first, GLM fallback, Nemotron last.
+    # Fast: GLM answers now, Kimi fallback — unchanged.
+    order = ([kimi, glm, nemotron] if task_type == "analytical"
              else [glm, kimi])
     return [lane for lane in order if lane]
 

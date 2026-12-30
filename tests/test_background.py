@@ -237,7 +237,7 @@ def test_own_run_log_entries_do_not_retrigger():
     _seed_marker(mem, [])
     mem.update("run_log", "20261217141700000000", json.dumps({
         "ts": "17.12 13:17 UTC", "channel": "background",
-        "model": "NVIDIA/Nemotron", "fallback": False, "tools": [],
+        "model": "NVIDIA/Kimi", "fallback": False, "tools": [],
         "errors": [], "result": "Фон: нових даних нема."}))
     result, mocks = _run(mem, sheet_rows=[])
     assert "нових даних нема" in result["text"]

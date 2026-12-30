@@ -1,7 +1,9 @@
-"""Model routing: fast chat GLM, analytical work NVIDIA Nemotron.
+"""Model routing: fast chat GLM, analytical work Kimi K3.1 Pro.
 
-Ruslana, 2026-12-17: Nemotron for analysis (long is fine, wrong is
-not), GLM Flash where speed matters. Rules in code, no classifier
+Ruslana, 2026-12-17: a strong model for analysis (long is fine,
+wrong is not), GLM Flash where speed matters; 2026-12-30 analytical
+primary switched Nemotron -> Kimi K3.1 Pro, GLM fallback, Nemotron
+last. Rules in code, no classifier
 model; every lane keeps a fallback so a wrong guess or a dead lane
 never blocks the live conversation.
 """
@@ -31,8 +33,13 @@ def _failing_client(error):
 
 
 def _keys():
-    return patch.multiple("core.config", OPENROUTER_API_KEY="or-key",
-                          NVIDIA_API_KEY="nv-key")
+    return patch.multiple(
+        "core.config", OPENROUTER_API_KEY="or-key",
+        NVIDIA_API_KEY="nv-key",
+        OPENROUTER_MODEL_AGENTIC="z-ai/glm-5.3-flash",
+        NVIDIA_MODEL="nvidia/nemotron-3.5-super-vl-120b-a12b",
+        NVIDIA_CHAT_MODEL="moonshotai/kimi-k3.1-pro",
+        NVIDIA_ANALYTICAL_MODEL="moonshotai/kimi-k3.1-pro")
 
 
 # ── Classification ───────────────────────────────────────────────────
@@ -88,10 +95,13 @@ def test_lane_order_by_task_type():
     with _keys():
         assert [l["kind"] for l in lanes_for("fast")] == ["glm", "kimi"]
         assert [l["kind"] for l in lanes_for("analytical")] == [
-            "nemotron", "glm", "kimi"]
-        nemotron = lanes_for("analytical")[0]
-        assert "nemotron" in nemotron["model"]
-        assert nemotron["timeout"] >= 150  # long thinking, not 90s
+            "kimi", "glm", "nemotron"]
+        kimi = lanes_for("analytical")[0]
+        assert kimi["model"] == "moonshotai/kimi-k3.1-pro"
+        assert kimi["base_url"] == "https://integrate.api.nvidia.com/v1"
+        assert kimi["timeout"] >= 150  # long thinking, not 90s
+        # Fast Kimi fallback keeps the short timeout.
+        assert lanes_for("fast")[1]["timeout"] == 90
 
 
 # ── End to end through the runner (mocked clients) ───────────────────
@@ -118,25 +128,27 @@ def test_fast_task_goes_to_glm():
     clients["nemotron"].chat.completions.create.assert_not_called()
 
 
-def test_analytical_task_goes_to_nemotron():
+def test_analytical_task_goes_to_kimi():
     clients = {"glm": _client(_msg("не мала викликатися")),
-               "nemotron": _client(_msg("Дублікатів нема, порядок є.")),
-               "kimi": _client(_msg("не мала викликатися"))}
+               "nemotron": _client(_msg("не мала викликатися")),
+               "kimi": _client(_msg("Дублікатів нема, порядок є."))}
     answer, provider, entry = _run(
         "Перевір вкладку, чи є дублікати і чи порядок", clients)
     assert answer == "Дублікатів нема, порядок є."
-    assert provider == "NVIDIA/Nemotron"
+    assert provider == "NVIDIA/Kimi"
     assert entry["route"] == "analytical"
     assert entry["fallback"] is False
-    # analytical lane also receives tools
-    kwargs = clients["nemotron"].chat.completions.create.call_args.kwargs
+    clients["nemotron"].chat.completions.create.assert_not_called()
+    # analytical lane also receives tools, on the exact Kimi model id
+    kwargs = clients["kimi"].chat.completions.create.call_args.kwargs
     assert kwargs.get("tools")
+    assert kwargs["model"] == "moonshotai/kimi-k3.1-pro"
 
 
-def test_nvidia_limit_falls_back_to_glm_quietly():
+def test_kimi_limit_falls_back_to_glm_quietly():
     clients = {"glm": _client(_msg("Відповідь GLM.")),
-               "nemotron": _failing_client(Exception("429 rate limit")),
-               "kimi": _client(_msg("не мала викликатися"))}
+               "nemotron": _client(_msg("не мала викликатися")),
+               "kimi": _failing_client(Exception("429 rate limit"))}
     answer, provider, entry = _run(
         "Порівняй CAR MATE і NANSIN", clients)
     assert answer == "Відповідь GLM."
@@ -146,10 +158,10 @@ def test_nvidia_limit_falls_back_to_glm_quietly():
     assert any("429" in e for e in entry["errors"])
 
 
-def test_nvidia_empty_answer_falls_back_to_glm():
+def test_kimi_empty_answer_falls_back_to_glm():
     clients = {"glm": _client(_msg("Відповідь GLM.")),
-               "nemotron": _client(_msg(content="EMPTY")),
-               "kimi": _client(_msg("не мала викликатися"))}
+               "nemotron": _client(_msg("не мала викликатися")),
+               "kimi": _client(_msg(content="EMPTY"))}
     answer, provider, entry = _run(
         "Проаналізуй журнал запусків і повторні помилки", clients)
     assert answer == "Відповідь GLM."

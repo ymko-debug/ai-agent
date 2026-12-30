@@ -26,6 +26,12 @@ OPENROUTER_MODEL_CHECKER    = "nvidia/nemotron-3.5-lightning:free"
 
 NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 NVIDIA_CHAT_MODEL = os.getenv("NVIDIA_CHAT_MODEL", "moonshotai/kimi-k3.1-pro")
+# Analytical primary (runner analytical lane + synthesis/research roles).
+# Separate env name so an old NVIDIA_CHAT_MODEL override on the host
+# cannot silently change the analytical model. Same NVIDIA endpoint
+# and NVIDIA_API_KEY as Nemotron; exact catalog id verified 30 Dec 2026.
+NVIDIA_ANALYTICAL_MODEL = os.getenv(
+    "NVIDIA_ANALYTICAL_MODEL", "moonshotai/kimi-k3.1-pro")
 NVIDIA_ROLES = {"synthesis", "summarize", "research", "deep_plan"}
 
 NVIDIA_MAX_TOKENS = {

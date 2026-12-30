@@ -45,6 +45,23 @@ def test_call_nvidia_empty_raises_with_reason():
                             task_type="synthesis")
 
 
+def test_synthesis_uses_kimi_analytical_model():
+    # 30 Dec 2026 switch: synthesis primary is Kimi K3.1 Pro on the
+    # NVIDIA endpoint, not Nemotron.
+    client = MagicMock()
+    client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(
+            finish_reason="stop",
+            message=SimpleNamespace(content="готово"))], usage=None)
+    with patch.object(llm, "NVIDIA_API_KEY", "nv-key"), \
+         patch.object(llm, "OpenAI", return_value=client):
+        assert llm.call_nvidia(
+            [{"role": "user", "content": "hi"}],
+            task_type="synthesis") == "готово"
+    kwargs = client.chat.completions.create.call_args.kwargs
+    assert kwargs["model"] == "moonshotai/kimi-k3.1-pro"
+
+
 def test_shrink_messages_clips_long_body_keeps_system():
     msgs = [{"role": "system", "content": "s" * 50000},
             {"role": "user", "content": "a" * 40000}]

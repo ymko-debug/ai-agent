@@ -17,7 +17,8 @@ from .config import (
     CLAUDE_API_KEY, CLAUDE_MODEL,
     OPENROUTER_API_KEY, TASK_MODEL_MAP,
     OPENROUTER_MODEL_AGENTIC, OPENROUTER_MODEL_CHECKER, OPENROUTER_MODEL_PLANNER,
-    NVIDIA_API_KEY, NVIDIA_MODEL, NVIDIA_CHAT_MODEL, NVIDIA_ROLES,
+    NVIDIA_API_KEY, NVIDIA_MODEL, NVIDIA_ANALYTICAL_MODEL,
+    NVIDIA_CHAT_MODEL, NVIDIA_ROLES,
     NVIDIA_MAX_TOKENS, NVIDIA_TEMPS,
     MAX_TOKENS, SYSTEM_PROMPT,
     TEST_MODE,
@@ -215,7 +216,9 @@ def call_openrouter_model(messages: Messages, model: str,
 
 def call_nvidia(messages: Messages, task_type: str = "synthesis") -> str:
     """
-    NVIDIA NIM call — Nemotron 3 Super (free, 1M context).
+    NVIDIA NIM call — Kimi K3.1 Pro for analytical roles
+    (synthesis/summarize/research/deep_plan, switched from Nemotron
+    2026-12-30), Kimi for general, Nemotron for other fallbacks.
     Applies role-specific temperature and token cap to prevent verbosity.
     TOOL_FORMAT_REMINDER injected only when task_type is a tool-calling role.
     """
@@ -237,7 +240,12 @@ def call_nvidia(messages: Messages, task_type: str = "synthesis") -> str:
         api_key=NVIDIA_API_KEY,
         timeout=timeout,
     )
-    model = NVIDIA_CHAT_MODEL if task_type == "general" else NVIDIA_MODEL
+    if task_type in NVIDIA_ROLES:
+        model = NVIDIA_ANALYTICAL_MODEL
+    elif task_type == "general":
+        model = NVIDIA_CHAT_MODEL
+    else:
+        model = NVIDIA_MODEL
     resp = client.chat.completions.create(
         model=model,
         messages=[{"role": "system", "content": system_text}] + user_messages,
@@ -288,9 +296,9 @@ def route_llm(
       executor  → MiniMax M2.5            (background, 100% JSON compliance)
       planner   → Gemini 2.5 Flash-Lite   (background, decomposition)
       checker   → Nemotron Lightning free (classification, near-zero cost)
-      synthesis → NVIDIA Nemotron, fallback Gemini 2.5 Flash-Lite
+      synthesis → NVIDIA Kimi K3.1 Pro, fallback Gemini 2.5 Flash-Lite
                   (diverse provider/model, not the GLM chat model)
-      summarize → NVIDIA Nemotron, same diverse fallback
+      summarize → NVIDIA Kimi K3.1 Pro, same diverse fallback
 
     Claude is kept only as:
       - manual override via provider_override="Claude"
@@ -326,7 +334,7 @@ def route_llm(
         if task_type in NVIDIA_ROLES:
             if NVIDIA_API_KEY:
                 try:
-                    return call_nvidia(scoped, task_type=task_type), "NVIDIA-Nemotron"
+                    return call_nvidia(scoped, task_type=task_type), "NVIDIA-Kimi"
                 except Exception as e:
                     logger.warning(
                         f"NVIDIA {task_type} failed, falling back to "

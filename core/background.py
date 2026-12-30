@@ -364,7 +364,7 @@ def _log(result: str, errors=None, trigger: str = "background") -> None:
         from core.run_log import record_run
         record_run({"channel": "background", "input": ("/improve" if trigger == "improve"
                     else "денний фоновий перегляд"),
-                    "model": "NVIDIA/Nemotron", "fallback": False,
+                    "model": "NVIDIA/Kimi", "fallback": False,
                     "tools": [], "errors": errors or [], "result": result,
                     "duration_s": None})
     except Exception:
