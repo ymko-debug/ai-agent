@@ -78,7 +78,10 @@ _ANALYTICAL_RE = re.compile(
     # the fast limit while progressing through 11 companies).
     r"парті(єю|ями)|заповн[^.]{0,60}(пропуск|вкладк|таблиц|рядк)|"
     r"чекпоінт|для кожн(ої|ого) компан|"
-    r"analy[sz]e|compare|comparison|duplicates)",
+    r"analy[sz]e|compare|comparison|duplicates|"
+    # Research/sector/market questions need the 30-round budget even
+    # when short (30 Dec 2026 semiconductor sector question ran fast).
+    r"дослід|сектор|галуз|ринк|частк[аи] ринку|market share|sector|industry|research)",
     re.IGNORECASE)
 # A long task description is usually multi-step analysis, not chat.
 LONG_TASK_CHARS = 800

@@ -366,3 +366,42 @@ def fred_snapshot() -> str:
     lines.append("Це термометр циклу й умов входу, не вибір компанії "
                  "і не вердикт.")
     return "\n".join(lines)
+
+
+def edgar_read(url: str, phrase: str = "", context_chars: int = 1200) -> str:
+    """Read one SEC filing document; with phrase, return context windows.
+
+    Only sec.gov Archives URLs (links from edgar_filings/edgar_search).
+    Segment revenue / market disclosures live in filing text, which the
+    list-only tools could not reach (30 Dec 2026)."""
+    from urllib.parse import urlparse
+    from core.research_fetch import html_to_text
+    parsed = urlparse((url or "").strip())
+    if parsed.hostname not in ("www.sec.gov", "sec.gov") or \
+            not parsed.path.startswith("/Archives/"):
+        return ("edgar_read: тільки посилання sec.gov/Archives з "
+                "edgar_filings або edgar_search.")
+    try:
+        r = requests.get(url.strip(), headers=SEC_HEADERS, timeout=30)
+        r.raise_for_status()
+    except Exception as e:
+        return f"EDGAR недоступний зараз: {e}. Цифр не вигадую."
+    if len(r.content) > 8_000_000:
+        return "edgar_read: документ більший за 8 МБ, не читаю цілком."
+    text = html_to_text(r.text)
+    head = f"Source: {url.strip()}\n"
+    phrase = (phrase or "").strip()
+    if not phrase:
+        return head + text[:12000] + ("\n[обрізано до 12000 символів; "
+                "дай phrase для точних місць]" if len(text) > 12000 else "")
+    ctx = max(200, min(int(context_chars or 1200), 4000))
+    low, needle, windows, start = text.lower(), phrase.lower(), [], 0
+    while len(windows) < 5:
+        i = low.find(needle, start)
+        if i < 0:
+            break
+        windows.append(text[max(0, i - ctx // 2): i + len(phrase) + ctx // 2])
+        start = i + len(phrase)
+    if not windows:
+        return head + f"Фрази «{phrase}» у документі нема."
+    return head + f"Збігів показано: {len(windows)}.\n\n---\n\n".join([""] + windows)

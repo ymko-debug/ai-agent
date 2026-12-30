@@ -138,9 +138,51 @@ def shorten_query(query: str, limit: int = TAVILY_QUERY_LIMIT) -> str:
     return cut
 
 
-def search_web(query: str, max_results: int = 4) -> str | None:
+def _clean_domains(domains) -> list:
+    out = []
+    for d in domains or []:
+        d = str(d).strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0]
+        if d and "." in d and " " not in d:
+            out.append(d)
+    return out[:10]
+
+
+def _tavily_payload(query, max_results, include_domains, exclude_domains,
+                    topic, time_range, search_depth) -> dict:
+    payload = {"api_key": TAVILY_API_KEY, "query": query,
+               "max_results": max_results}
+    inc, exc = _clean_domains(include_domains), _clean_domains(exclude_domains)
+    if inc:
+        payload["include_domains"] = inc
+    if exc:
+        payload["exclude_domains"] = exc
+    if topic in ("general", "news", "finance"):
+        payload["topic"] = topic
+    if time_range in ("day", "week", "month", "year"):
+        payload["time_range"] = time_range
+    if search_depth in ("basic", "advanced"):
+        payload["search_depth"] = search_depth
+    return payload
+
+
+def search_web(query: str, max_results: int = 4, *,
+               include_domains=None, exclude_domains=None,
+               topic: str = "", time_range: str = "",
+               search_depth: str = "", strict_query: bool = False) -> str | None:
+    """Tavily search. strict_query (model-called): over-long query returns
+    an instructive error so the model rewrites short, instead of silent
+    truncation cutting key terms (30 Dec 2026, 1578-char query).
+    Internal callers keep shortening. Domains/topic/time/depth pass
+    through to Tavily when given and valid."""
     if not TAVILY_API_KEY:
         return None
+    max_results = max(1, min(int(max_results or 4), 10))
+    q = " ".join((query or "").split())
+    if strict_query and len(q) > TAVILY_QUERY_LIMIT:
+        return (f"Запит задовгий: {len(q)} символів, ліміт "
+                f"{TAVILY_QUERY_LIMIT}. Перепиши короткими англійськими "
+                "ключовими словами і спробуй ще раз; кілька кутів - "
+                "кілька окремих пошуків.")
     query = shorten_query(query)
     if not query:
         return None
@@ -150,11 +192,9 @@ def search_web(query: str, max_results: int = 4) -> str | None:
         try:
             resp = requests.post(
                 "https://api.tavily.com/search",
-                json={
-                    "api_key": TAVILY_API_KEY,
-                    "query": query,
-                    "max_results": max_results,
-                },
+                json=_tavily_payload(query, max_results, include_domains,
+                                     exclude_domains, topic, time_range,
+                                     search_depth),
                 timeout=12,
             )
             resp.raise_for_status()

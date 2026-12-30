@@ -24,8 +24,14 @@ TOOLS = [
     "source":{"type":"string"}},
    "required":["company","verdict"]}}},
  {"type":"function","function":{"name":"web_search",
-  "description":"Search the web for current facts: company price, P/E, profit/loss years, news. Use before recording a screening result if you do not have verified numbers. Cite sources from results; never invent figures.",
-  "parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
+  "description":"Search the web for current facts. Query: SHORT English keywords, max 200 chars, never the whole task; several angles = several searches; junk results (crypto blogs, sellers) = reformulate or exclude_domains, do not stop. include_domains for primary/reputable sources (sec.gov, reuters.com, company IR), topic finance/news, time_range day/week/month/year, search_depth advanced for research. Then fetch_url to READ a promising page; snippets alone are not evidence. Figures only from primary sources with link and date; secondary labelled secondary; never invent figures.",
+  "parameters":{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer"},"include_domains":{"type":"array","items":{"type":"string"}},"exclude_domains":{"type":"array","items":{"type":"string"}},"topic":{"type":"string","enum":["general","news","finance"]},"time_range":{"type":"string","enum":["day","week","month","year"]},"search_depth":{"type":"string","enum":["basic","advanced"]}},"required":["query"]}}},
+ {"type":"function","function":{"name":"fetch_url",
+  "description":"Read one public web page (GET only, no login/forms): company IR, Reuters, regulator, exchange. Returns extracted text with Source URL. Use after web_search to read the actual page instead of snippets. Figures from it still need source level named; primary preferred, secondary labelled with date.",
+  "parameters":{"type":"object","properties":{"url":{"type":"string"},"max_chars":{"type":"integer"}},"required":["url"]}}},
+ {"type":"function","function":{"name":"edgar_read",
+  "description":"Read one SEC filing document from a sec.gov/Archives link (from edgar_filings/edgar_search). With phrase: up to 5 context windows around matches (segment revenue, market disclosure, risk). Without phrase: first 12000 chars. Primary source; cite the link beside figures.",
+  "parameters":{"type":"object","properties":{"url":{"type":"string"},"phrase":{"type":"string"}},"required":["url"]}}},
  {"type":"function","function":{"name":"company_financials",
   "description":"Balance sheet for NCAV plus cash flow for DCF: current assets, total liabilities, shares, price, NCAV per share, revenue, operating cash flow (OCF), capex, free cash flow FCF = OCF - capex for the last full year, plus the 5-year FCF series with years, the 5-year average and a cautious DCF base = lower of last year and 5-year average. For DCF show Ruslana BOTH bases, calculate from the cautious base, and name the difference aloud; one peak-capex or trough year alone is not the base. Also earnings quality: share-based compensation (SBC), FCF after SBC = FCF - SBC with its own cautious base (DCF from that, show both FCF values), cash conversion OCF/net income, accruals = net income - OCF, and shares dilution year change. Missing SBC stays missing, never zero. Latest period and filing date. Japan tickers like 2193.T via EDINET DB, US tickers via SEC EDGAR; foreign issuers on NYSE/NASDAQ (20-F, IFRS tags) are read too, annual data only, currency and balance date named — repeat that warning. Use this instead of web search for financial numbers. Abbreviations in your answer to Ruslana: expand each at first use with a short plain-Ukrainian explanation or formula (tool output already carries notes — pass them on, do not drop them).",
   "parameters":{"type":"object","properties":{"symbol":{"type":"string"}},"required":["symbol"]}}},
@@ -172,8 +178,23 @@ def _run_inner(name: str, args: dict) -> str:
             return f"Записано у вкладку «Відсів агента»: {row[1]} — {row[6]} (перевірити перечитуванням не вдалося)."
         if name == "web_search":
             from core.search import search_web
-            out = search_web(str(args.get("query","")), max_results=5)
-            return out or "Пошук нічого не дав."
+            out = search_web(str(args.get("query","")),
+                             max_results=int(args.get("max_results") or 5),
+                             include_domains=args.get("include_domains"),
+                             exclude_domains=args.get("exclude_domains"),
+                             topic=str(args.get("topic","")),
+                             time_range=str(args.get("time_range","")),
+                             search_depth=str(args.get("search_depth","")),
+                             strict_query=True)
+            return out or "Пошук нічого не дав. Переформулюй запит або зміни домени."
+        if name == "fetch_url":
+            from core.research_fetch import fetch_url
+            return fetch_url(str(args.get("url","")),
+                             max_chars=int(args.get("max_chars") or 12000))
+        if name == "edgar_read":
+            from core.edgar_fred import edgar_read
+            return edgar_read(str(args.get("url","")),
+                              phrase=str(args.get("phrase","")))
         if name == "company_financials":
             from core.financials import company_financials
             return company_financials(str(args.get("symbol", "")))
