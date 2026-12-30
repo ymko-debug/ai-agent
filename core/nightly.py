@@ -113,18 +113,22 @@ def _price_section() -> str:
              f"межа {r['buy_price']}" for r in new]
     return "🔔 Нові нижче межі купівлі:\n" + "\n".join(lines)
 
-def _memory_section() -> str:
+def _memory_section() -> tuple[str, bool]:
+    """(section text, synthesis_ok). synthesis_ok=False when the LLM
+    synthesis failed (30 Dec 2026: "All providers failed" went out and
+    the night was still marked completed, so the backup run skipped
+    its retry). run_nightly must not mark completion then."""
     try:
         from core.db import get_core_memory
         rows = get_core_memory()
         if not rows:
-            return ""
+            return "", True
         rows = [r for r in rows if r["namespace"] in ("user","agent","corrections")]
         if not rows:
-            return "🧠 Пам'ять чиста."
+            return "🧠 Пам'ять чиста.", True
         facts = "\n".join(f"- [{r['namespace']}] {r['value']}" for r in rows[:200])
         from core.llm import route_llm
-        answer, _ = route_llm([
+        answer, provider = route_llm([
             {"role": "system", "content":
              "Ти переглядаєш пам'ять агента вночі: дублі, суперечності, "
              "застаріле, сміття. Відповідь РІВНО одним рядком українською: "
@@ -132,15 +136,18 @@ def _memory_section() -> str:
              "Не переказуй правила і факти з пам'яті, жодних списків."},
             {"role": "user", "content": facts},
         ], task_type="synthesis")
+        if provider == "Error" or answer.startswith("All providers failed"):
+            logger.error("nightly memory synthesis failed: %s", answer[:200])
+            return "🧠 Перегляд пам'яті не вдався цієї ночі.", False
         # Code guard: whatever the model returns, one line goes out.
         line = next((ln.strip(" -*#") for ln in answer.splitlines()
                      if ln.strip()), "")
         if not line:
-            return "🧠 Перегляд пам'яті не вдався цієї ночі."
-        return "🧠 " + line[:200]
+            return "🧠 Перегляд пам'яті не вдався цієї ночі.", False
+        return "🧠 " + line[:200], True
     except Exception:
         logger.exception("nightly memory review failed")
-        return "🧠 Перегляд пам'яті не вдався цієї ночі."
+        return "🧠 Перегляд пам'яті не вдався цієї ночі.", False
 
 def _corrections_section() -> str:
     try:
@@ -206,8 +213,11 @@ def run_nightly() -> dict:
                     "backup run skipped")
         return {"sent": False, "skipped": True,
                 "text": "Нічна робота вже виконана; запасний запуск пропущено."}
-    sections = [s for s in (_event_section(), _price_section(), _memory_section(),
+    memory_text, synthesis_ok = _memory_section()
+    sections = [s for s in (_event_section(), _price_section(), memory_text,
                             _corrections_section(), _netnet_section(), _special_section()) if s]
+    if "All providers failed" in "\n".join(sections):
+        synthesis_ok = False
     text = "\n\n".join(sections) if sections else "🌙 Нічна перевірка: усе спокійно."
     sent = False
     chat_id = os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").split(",")[0].strip()
@@ -218,8 +228,15 @@ def run_nightly() -> dict:
             sent = True
         except Exception:
             logger.exception("nightly telegram send failed")
-    # Mark only when the report actually went out (or no chat is configured):
-    # if sending failed, the backup run an hour later should retry.
-    if sent or not chat_id:
+    # Mark only when the report actually went out (or no chat is
+    # configured) AND synthesis succeeded: if sending or the LLM
+    # synthesis failed, the backup run later should retry instead of
+    # skipping (30 Dec 2026 provider failure was marked completed).
+    completed = bool((sent or not chat_id) and synthesis_ok)
+    if completed:
         _mark_completed()
-    return {"sent": sent, "skipped": False, "text": text}
+    elif not synthesis_ok:
+        logger.warning("nightly synthesis failed; not marking completed, "
+                       "backup run will retry")
+    return {"sent": sent, "skipped": False, "text": text,
+            "synthesis_ok": synthesis_ok, "completed": completed}

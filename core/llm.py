@@ -16,7 +16,7 @@ from .db import DbConn
 from .config import (
     CLAUDE_API_KEY, CLAUDE_MODEL,
     OPENROUTER_API_KEY, TASK_MODEL_MAP,
-    OPENROUTER_MODEL_AGENTIC, OPENROUTER_MODEL_CHECKER,
+    OPENROUTER_MODEL_AGENTIC, OPENROUTER_MODEL_CHECKER, OPENROUTER_MODEL_PLANNER,
     NVIDIA_API_KEY, NVIDIA_MODEL, NVIDIA_CHAT_MODEL, NVIDIA_ROLES,
     NVIDIA_MAX_TOKENS, NVIDIA_TEMPS,
     MAX_TOKENS, SYSTEM_PROMPT,
@@ -100,6 +100,60 @@ def safe_content(text: str | None, provider: str) -> str:
     return text
 
 
+def _usage_dict(usage) -> dict:
+    """Best-effort usage fields from an OpenAI-shaped response (no secrets)."""
+    if usage is None:
+        return {}
+    out = {}
+    for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = getattr(usage, field, None)
+        if value is not None:
+            out[field] = value
+    details = getattr(usage, "completion_tokens_details", None)
+    reasoning = getattr(details, "reasoning_tokens", None) if details else None
+    if reasoning is not None:
+        out["reasoning_tokens"] = reasoning
+    return out
+
+
+def _empty_content_error(provider: str, model: str, resp) -> LLMError:
+    """Log why a completion came back empty, then build the error to raise.
+
+    30 Dec 2026: NVIDIA and the OpenRouter fallback both returned None
+    content and the code discarded finish_reason/usage, so rate limit vs
+    reasoning tokens exhausting max_tokens vs content filter could not be
+    told apart after the fact. Never discard them again.
+    """
+    choice = resp.choices[0] if getattr(resp, "choices", None) else None
+    finish_reason = getattr(choice, "finish_reason", None)
+    usage = _usage_dict(getattr(resp, "usage", None))
+    logger.warning(
+        "%s model=%s returned empty content finish_reason=%s usage=%s",
+        provider, model, finish_reason, usage or "unavailable")
+    return LLMError(
+        f"{provider} returned empty content for model {model} "
+        f"(finish_reason={finish_reason}, usage={usage or 'unavailable'})")
+
+
+def _shrink_messages(messages: Messages, max_chars: int = 12000) -> Messages:
+    """Smaller retry prompt: keep system, clip long bodies head+tail.
+
+    Used once when the diverse synthesis fallback also fails — a huge
+    prompt (memory facts, long document) is itself a suspect when a
+    model returns empty, so the retry must not resend it unchanged.
+    """
+    out = []
+    for m in messages:
+        content = m.get("content") or ""
+        if m.get("role") != "system" and len(content) > max_chars:
+            head, tail = max_chars * 2 // 3, max_chars // 3
+            content = (content[:head]
+                       + "\n…[обрізано для повторної спроби]…\n"
+                       + content[-tail:])
+        out.append({**m, "content": content})
+    return out
+
+
 # ── Provider call functions ───────────────────────────────────────────────────
 
 def call_claude(messages: Messages) -> str:
@@ -120,10 +174,22 @@ def call_claude(messages: Messages) -> str:
         messages=user_messages,
         timeout=120,
     )
-    return safe_content(resp.content[0].text, "Claude")
+    text = resp.content[0].text if resp.content else None
+    if not text:
+        usage = getattr(resp, "usage", None)
+        logger.warning(
+            "Claude model=%s returned empty content stop_reason=%s "
+            "input_tokens=%s output_tokens=%s", CLAUDE_MODEL,
+            getattr(resp, "stop_reason", None),
+            getattr(usage, "input_tokens", None),
+            getattr(usage, "output_tokens", None))
+        raise LLMError(f"Claude returned empty content for model {CLAUDE_MODEL} "
+                       f"(stop_reason={getattr(resp, 'stop_reason', None)})")
+    return text
 
 
-def call_openrouter_model(messages: Messages, model: str) -> str:
+def call_openrouter_model(messages: Messages, model: str,
+                          max_tokens: int | None = None) -> str:
     """
     Generic OpenRouter call. Accepts any model string from TASK_MODEL_MAP.
     Replaces the old call_openrouter(strong=True/False) boolean API.
@@ -139,11 +205,11 @@ def call_openrouter_model(messages: Messages, model: str) -> str:
     resp = client.chat.completions.create(
         model=model,
         messages=[{"role": "system", "content": system_text}] + user_messages,
-        max_tokens=MAX_TOKENS,
+        max_tokens=max_tokens or MAX_TOKENS,
     )
     content = safe_content(resp.choices[0].message.content, f"OpenRouter/{model}")
     if not content:
-        raise LLMError(f"OpenRouter returned empty content for model {model}")
+        raise _empty_content_error("OpenRouter", model, resp)
     return content
 
 
@@ -171,15 +237,16 @@ def call_nvidia(messages: Messages, task_type: str = "synthesis") -> str:
         api_key=NVIDIA_API_KEY,
         timeout=timeout,
     )
+    model = NVIDIA_CHAT_MODEL if task_type == "general" else NVIDIA_MODEL
     resp = client.chat.completions.create(
-        model=NVIDIA_CHAT_MODEL if task_type == "general" else NVIDIA_MODEL,
+        model=model,
         messages=[{"role": "system", "content": system_text}] + user_messages,
         max_tokens=NVIDIA_MAX_TOKENS.get(task_type, MAX_TOKENS),
         temperature=NVIDIA_TEMPS.get(task_type, 0.7),
     )
     content = safe_content(resp.choices[0].message.content, "NVIDIA")
     if not content:
-        raise LLMError("NVIDIA returned empty content")
+        raise _empty_content_error("NVIDIA", model, resp)
     return content
 
 
@@ -217,12 +284,13 @@ def route_llm(
     Routes to the right model based on task_type.
 
     Task type → Model mapping (see config.py TASK_MODEL_MAP):
-      general   → Gemini 2.5 Flash        (live, tool-calling, user waits)
+      general   → runner lanes (GLM primary, Kimi fallback, tool-calling)
       executor  → MiniMax M2.5            (background, 100% JSON compliance)
       planner   → Gemini 2.5 Flash-Lite   (background, decomposition)
-      checker   → GLM-4.5-Air (free)      (classification, near-zero cost)
-      synthesis → NVIDIA Nemotron         (long-context synthesis, free)
-      summarize → NVIDIA Nemotron         (session rolling summary, free)
+      checker   → Nemotron Lightning free (classification, near-zero cost)
+      synthesis → NVIDIA Nemotron, fallback Gemini 2.5 Flash-Lite
+                  (diverse provider/model, not the GLM chat model)
+      summarize → NVIDIA Nemotron, same diverse fallback
 
     Claude is kept only as:
       - manual override via provider_override="Claude"
@@ -243,7 +311,8 @@ def route_llm(
                     logger.warning(f"Claude manual override failed: {e}")
             elif provider_override == "OpenRouter" and OPENROUTER_API_KEY:
                 try:
-                    return call_openrouter_model(scoped, OPENROUTER_MODEL_AGENTIC), "OpenRouter/gemini-flash"
+                    return (call_openrouter_model(scoped, OPENROUTER_MODEL_AGENTIC),
+                        f"OpenRouter/{OPENROUTER_MODEL_AGENTIC}")
                 except Exception as e:
                     logger.warning(f"OpenRouter manual override failed: {e}")
             elif provider_override == "NVIDIA" and NVIDIA_API_KEY:
@@ -259,13 +328,36 @@ def route_llm(
                 try:
                     return call_nvidia(scoped, task_type=task_type), "NVIDIA-Nemotron"
                 except Exception as e:
-                    logger.warning(f"NVIDIA {task_type} failed, falling back to Gemini Flash: {e}")
-            # fallback: Gemini Flash handles it fine too
+                    logger.warning(
+                        f"NVIDIA {task_type} failed, falling back to "
+                        f"OpenRouter/{OPENROUTER_MODEL_PLANNER}: {e}")
+            # Diverse fallback: Gemini 2.5 Flash-Lite, NOT the GLM chat
+            # model. 30 Dec 2026 both NVIDIA and GLM returned empty and
+            # the log mislabelled GLM as "Gemini Flash" — a fallback that
+            # shares the failing lane's model family is not a fallback.
             if OPENROUTER_API_KEY:
                 try:
-                    return call_openrouter_model(scoped, OPENROUTER_MODEL_AGENTIC), "OpenRouter/gemini-flash"
+                    return (call_openrouter_model(scoped, OPENROUTER_MODEL_PLANNER),
+                            f"OpenRouter/{OPENROUTER_MODEL_PLANNER}")
                 except Exception as e:
-                    logger.warning(f"Gemini Flash NVIDIA fallback failed: {e}")
+                    logger.warning(
+                        f"OpenRouter/{OPENROUTER_MODEL_PLANNER} NVIDIA "
+                        f"fallback failed: {e}")
+                # One retry with a smaller prompt: when a model returns
+                # empty on a huge input, resending it unchanged proves
+                # nothing. Shorter input, same diverse model.
+                try:
+                    logger.info(
+                        f"Retrying {task_type} with shrunk prompt on "
+                        f"OpenRouter/{OPENROUTER_MODEL_PLANNER}")
+                    return (call_openrouter_model(
+                                _shrink_messages(scoped),
+                                OPENROUTER_MODEL_PLANNER, max_tokens=2048),
+                            f"OpenRouter/{OPENROUTER_MODEL_PLANNER}-shrunk-retry")
+                except Exception as e:
+                    logger.warning(
+                        f"OpenRouter/{OPENROUTER_MODEL_PLANNER} shrunk "
+                        f"retry failed: {e}")
 
         # ── General chat: single runner path (GLM primary, Kimi
         # fallback, both with tools; guards + run log inside) ─────────
@@ -285,10 +377,11 @@ def route_llm(
                 # If primary OpenRouter model fails, try the agentic model as fallback
                 if model != OPENROUTER_MODEL_AGENTIC:
                     try:
-                        logger.info(f"Retrying with Gemini Flash fallback for task_type={task_type}")
-                        return call_openrouter_model(scoped, OPENROUTER_MODEL_AGENTIC), "OpenRouter/gemini-flash-fallback"
+                        logger.info(f"Retrying with OpenRouter/{OPENROUTER_MODEL_AGENTIC} fallback for task_type={task_type}")
+                        return (call_openrouter_model(scoped, OPENROUTER_MODEL_AGENTIC),
+                                f"OpenRouter/{OPENROUTER_MODEL_AGENTIC}-fallback")
                     except Exception as e2:
-                        logger.warning(f"Gemini Flash fallback also failed: {e2}")
+                        logger.warning(f"OpenRouter/{OPENROUTER_MODEL_AGENTIC} fallback also failed: {e2}")
 
         # ── NVIDIA: free fallback for chat when OpenRouter models are down ───
         if task_type not in NVIDIA_ROLES and task_type != "general" and NVIDIA_API_KEY:
@@ -361,10 +454,10 @@ def route_llm_stream(
     provider_override: Optional[str] = None,
 ) -> Generator[Tuple[str, str], None, None]:
     """
-    Streaming waterfall: Gemini Flash → Claude.
+    Streaming waterfall: OpenRouter agentic model → Claude.
     Yields (text_chunk, provider) tuples as the LLM produces tokens.
     Streaming is only used for the live agentic loop — always uses the
-    agentic model (Gemini Flash), not the role-specific map.
+    agentic model (OPENROUTER_MODEL_AGENTIC), not the role-specific map.
 
     Usage:
         full_text = ""
@@ -383,7 +476,7 @@ def route_llm_stream(
     )
 
     for provider in providers:
-        # ── OpenRouter streaming (Gemini Flash) ───────────────────────────────
+        # ── OpenRouter streaming (agentic model) ───────────────────────────────
         if provider == "OpenRouter" and OPENROUTER_API_KEY:
             try:
                 client = OpenAI(
@@ -400,7 +493,7 @@ def route_llm_stream(
                 for chunk in resp:
                     delta = chunk.choices[0].delta.content if chunk.choices else None
                     if delta:
-                        yield delta, "OpenRouter/gemini-flash"
+                        yield delta, f"OpenRouter/{OPENROUTER_MODEL_AGENTIC}"
                 return  # success — stop waterfall
             except Exception as e:
                 logger.warning(f"OpenRouter stream failed: {e}")

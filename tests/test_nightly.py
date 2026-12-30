@@ -8,7 +8,10 @@ SECTIONS = ("_price_section", "_memory_section", "_corrections_section",
 
 
 def _quiet_sections():
-    return [patch(f"core.nightly.{name}", return_value="") for name in SECTIONS]
+    # _memory_section returns (text, synthesis_ok); the rest plain text.
+    return [patch(f"core.nightly.{name}",
+                  return_value=("", True) if name == "_memory_section" else "")
+            for name in SECTIONS]
 
 
 def _marker(value):
@@ -95,7 +98,7 @@ def test_marker_unreadable_runs_anyway():
 def test_nightly_report_has_no_improvement_section():
     # Improvement proposals come only from /improve; nightly keeps
     # prices, memory review, corrections count and net-net search.
-    values = {"_price_section": "PRICES", "_memory_section": "MEMORY",
+    values = {"_price_section": "PRICES", "_memory_section": ("MEMORY", True),
               "_corrections_section": "CORRECTIONS", "_netnet_section": "NETNET", "_special_section": ""}
     patches = [patch(f"core.nightly.{name}", return_value=value)
                for name, value in values.items()]
@@ -175,6 +178,7 @@ def test_memory_section_is_exactly_one_line():
                    "- правило один\n- правило два\n- правило три")
     with patch("core.db.get_core_memory", return_value=rows), \
          patch("core.llm.route_llm", return_value=(long_answer, "fake")):
-        out = _memory_section()
+        out, ok = _memory_section()
+    assert ok is True
     assert out == "🧠 Проблема в пам'яті: дубль правила про DCF."
     assert "\n" not in out
