@@ -17,5 +17,15 @@ jobs:
         run: |
           curl -fsS -m 90 https://agent-tikq.onrender.com/health || true
           sleep 10
-          curl -fsS -m 600 -X POST https://agent-tikq.onrender.com/nightly \
+          # Keepalive: Render free tier spins down after 15 min
+          # without inbound traffic and killed the 31 Dec 2026
+          # nightly mid-work. Ping /health every 4 min in parallel
+          # so the idle timer never fires while /nightly runs.
+          ( while true; do sleep 240; curl -fsS -m 30 https://agent-tikq.onrender.com/health > /dev/null || true; done ) &
+          KEEPALIVE=$!
+          set +e
+          curl -fsS -m 840 -X POST https://agent-tikq.onrender.com/nightly \
             -H "x-nightly-secret: $SECRET"
+          STATUS=$?
+          kill $KEEPALIVE 2>/dev/null || true
+          exit $STATUS

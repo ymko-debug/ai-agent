@@ -49,8 +49,10 @@ _FAILED_MARKERS = ("НЕ підтвердився", "не вдалося", "не
 
 def _client_for(lane: dict):
     from openai import OpenAI
+    # max_retries=0: a lane timeout must fall through to the next
+    # lane, not retry the same slow model twice more (31 Dec 2026).
     return OpenAI(base_url=lane["base_url"], api_key=lane["api_key"],
-                  timeout=lane.get("timeout", 90))
+                  timeout=lane.get("timeout", 90), max_retries=0)
 
 
 # ── Routing by task type: rules in code, no classifier model ────────

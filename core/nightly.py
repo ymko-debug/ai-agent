@@ -113,6 +113,25 @@ def _price_section() -> str:
              f"межа {r['buy_price']}" for r in new]
     return "🔔 Нові нижче межі купівлі:\n" + "\n".join(lines)
 
+# Nightly memory-review prompt budget. 200 full rows made Kimi time
+# out on 31 Dec 2026; the verdict is one line, so cap the prompt:
+# each value clipped, total capped, rows sampled evenly across the
+# whole memory (rows arrive ordered by namespace/key, so taking the
+# first N would blind the review to later namespaces).
+_MEMORY_VALUE_CHARS = 240
+_MEMORY_PROMPT_CHARS = 12000
+
+def _memory_facts(rows: list) -> str:
+    lines = [f"- [{r['namespace']}] {str(r['value'])[:_MEMORY_VALUE_CHARS]}"
+             for r in rows]
+    total = sum(len(ln) + 1 for ln in lines)
+    if total <= _MEMORY_PROMPT_CHARS:
+        return "\n".join(lines)
+    keep = max(1, int(len(lines) * _MEMORY_PROMPT_CHARS / total))
+    step = len(lines) / keep
+    sampled = [lines[int(i * step)] for i in range(keep)]
+    return "\n".join(sampled)
+
 def _memory_section() -> tuple[str, bool]:
     """(section text, synthesis_ok). synthesis_ok=False when the LLM
     synthesis failed (30 Dec 2026: "All providers failed" went out and
@@ -126,7 +145,7 @@ def _memory_section() -> tuple[str, bool]:
         rows = [r for r in rows if r["namespace"] in ("user","agent","corrections")]
         if not rows:
             return "🧠 Пам'ять чиста.", True
-        facts = "\n".join(f"- [{r['namespace']}] {r['value']}" for r in rows[:200])
+        facts = _memory_facts(rows)
         from core.llm import route_llm
         answer, provider = route_llm([
             {"role": "system", "content":

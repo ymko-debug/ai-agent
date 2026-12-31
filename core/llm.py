@@ -198,10 +198,14 @@ def call_openrouter_model(messages: Messages, model: str,
     if not OPENROUTER_API_KEY:
         raise LLMError("OpenRouter API key missing")
     system_text, user_messages = extract_system_messages(messages)
+    # max_retries=0: SDK default 2 retries tripled a slow Kimi
+    # synthesis timeout into ~7.5 min and blew the nightly budget
+    # (31 Dec 2026). Our own fallback chain is the retry.
     client = OpenAI(
         base_url="https://openrouter.ai/api/v1",
         api_key=OPENROUTER_API_KEY,
         timeout=60,
+        max_retries=0,
     )
     resp = client.chat.completions.create(
         model=model,
@@ -232,13 +236,17 @@ def call_nvidia(messages: Messages, task_type: str = "synthesis") -> str:
     if task_type in TOOL_CALLING_ROLES:
         system_text = system_text + "\n" + TOOL_FORMAT_REMINDER
 
-    # Speed-first roles like 'planner' get 90s, high-context roles get 150s
-    timeout = 150 if task_type in {"synthesis", "research", "deep_plan"} else 90
+    # Synthesis is a one-line nightly verdict: 90s is enough for Kimi
+    # and a timeout must reach the Gemini fallback fast (31 Dec 2026:
+    # 150s x SDK retries ate the whole nightly window). Research and
+    # deep_plan keep 150s - they read documents, not one-liners.
+    timeout = 150 if task_type in {"research", "deep_plan"} else 90
 
     client = OpenAI(
         base_url="https://integrate.api.nvidia.com/v1",
         api_key=NVIDIA_API_KEY,
         timeout=timeout,
+        max_retries=0,
     )
     if task_type in NVIDIA_ROLES:
         model = NVIDIA_ANALYTICAL_MODEL
@@ -491,6 +499,7 @@ def route_llm_stream(
                     base_url="https://openrouter.ai/api/v1",
                     api_key=OPENROUTER_API_KEY,
                     timeout=60,
+                    max_retries=0,
                 )
                 resp = client.chat.completions.create(
                     model=OPENROUTER_MODEL_AGENTIC,
