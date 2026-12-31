@@ -320,6 +320,27 @@ def initdb():
                 END $$;
             """)
 
+            # ── 9. telegram_updates (webhook dedupe; also created lazily
+            #    in claim_telegram_update, declared here so retention
+            #    cleanup can rely on it existing) ─────────────────────
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS telegram_updates (
+                    update_id BIGINT PRIMARY KEY,
+                    seen_at   TIMESTAMP NOT NULL DEFAULT NOW()
+                )
+            """)
+            cur.execute("ALTER TABLE telegram_updates ENABLE ROW LEVEL SECURITY")
+
+            # Retention-cleanup indexes: deletes filter on these columns.
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_llm_traces_ts "
+                        "ON llm_traces(ts)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_call_log_timestamp "
+                        "ON call_log(timestamp)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_telegram_updates_seen_at "
+                        "ON telegram_updates(seen_at)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_active_tasks_updated_at "
+                        "ON active_tasks(updated_at)")
+
             # RC17: HNSW vector index
             cur.execute("""
                 DO $$
@@ -717,6 +738,82 @@ def purge_expired_cache(ttl_hours: int = 24):
                 "DELETE FROM search_cache WHERE cached_at < NOW() - INTERVAL '1 hour' * %s",
                 (ttl_hours,)
             )
+
+# ── Retention cleanup (unbounded log/dedupe tables) ────────────────────────
+# llm_traces, call_log and telegram_updates only ever grew: every model
+# call, every answer and every Telegram update added a row forever.
+# Retention windows (Ruslana, 31.12.2026): traces 30 days, call_log
+# 90 days, telegram dedupe 30 days (Telegram itself redelivers for at
+# most ~24h, so 30 days is far beyond any duplicate risk).
+# active_tasks: only 'pending' rows untouched for 30+ days are stale —
+# a HITL resume days later must never lose its saved task.
+RETENTION_DAYS = {
+    "llm_traces": 30,
+    "call_log": 90,
+    "telegram_updates": 30,
+    "active_tasks": 30,
+}
+RETENTION_BATCH = 10000  # per table per startup; next wake continues
+
+_RETENTION_SQL = {
+    # ctid subquery = bounded batch, no long table lock on first run.
+    "llm_traces": """
+        DELETE FROM llm_traces WHERE ctid IN (
+            SELECT ctid FROM llm_traces
+            WHERE ts < NOW() - INTERVAL '1 day' * %s
+            LIMIT %s)""",
+    # Both the timestamp AND the text date must be old, so a legacy row
+    # with a backfilled timestamp can never delete a recent counted call.
+    "call_log": """
+        DELETE FROM call_log WHERE ctid IN (
+            SELECT ctid FROM call_log
+            WHERE timestamp < NOW() - INTERVAL '1 day' * %s
+              AND date < TO_CHAR(CURRENT_DATE - %s, 'YYYY-MM-DD')
+            LIMIT %s)""",
+    "telegram_updates": """
+        DELETE FROM telegram_updates WHERE ctid IN (
+            SELECT ctid FROM telegram_updates
+            WHERE seen_at < NOW() - INTERVAL '1 day' * %s
+            LIMIT %s)""",
+    "active_tasks": """
+        DELETE FROM active_tasks WHERE ctid IN (
+            SELECT ctid FROM active_tasks
+            WHERE task_status = 'pending'
+              AND updated_at < NOW() - INTERVAL '1 day' * %s
+            LIMIT %s)""",
+}
+
+def purge_retention(days: dict | None = None,
+                    batch: int = RETENTION_BATCH) -> dict:
+    """Delete rows past their retention window. Returns {table: deleted}.
+
+    Each table runs in its own transaction: one failing table (e.g. not
+    created yet on an old database) is logged and skipped, never blocks
+    the others and never crashes startup.
+    """
+    windows = {**RETENTION_DAYS, **(days or {})}
+    deleted = {}
+    for table, sql in _RETENTION_SQL.items():
+        window = windows[table]
+        if not isinstance(window, int) or window <= 0:
+            logger.warning("Retention: bad window for %s: %r, skipped",
+                           table, window)
+            deleted[table] = 0
+            continue
+        params = ((window, window, batch) if table == "call_log"
+                  else (window, batch))
+        try:
+            with DbConn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql, params)
+                    deleted[table] = cur.rowcount
+        except Exception as e:
+            logger.warning("Retention cleanup failed for %s: %s", table, e)
+            deleted[table] = 0
+    total = sum(deleted.values())
+    if total:
+        logger.info("Retention cleanup deleted %s rows: %s", total, deleted)
+    return deleted
 
 # ── HITL: Task Management ──────────────────────────────────────────────────────
 

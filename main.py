@@ -99,8 +99,15 @@ async def startup():
     from core.db import ensure_embedding_column
     ensure_embedding_column()
     purge_expired_cache(ttl_hours=24)
-    from core.db import purge_expired_memory, get_core_memory
+    from core.db import purge_expired_memory, get_core_memory, purge_retention
     purge_expired_memory()
+    # Retention: traces 30d / call_log 90d / telegram dedupe 30d /
+    # stale pending tasks 30d. Per-table failures are logged inside;
+    # cleanup must never block startup.
+    try:
+        purge_retention()
+    except Exception as e:
+        logger.warning(f"Retention cleanup skipped: {e}")
     entries = get_core_memory()
     from collections import Counter
     ns_counts = Counter(e["namespace"] for e in entries)
