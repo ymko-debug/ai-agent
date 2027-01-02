@@ -82,6 +82,9 @@ TOOLS = [
  {"type":"function","function":{"name":"screen_events",
   "description":"Monitor all four event types: SEC EDGAR narrow scan for lock-up expirations (424B4), merger arbitrage (8-K/DEFM14A), spin-offs (Form 10-12B/8-K); index changes are monitored separately weekly. Large events only, flow over one day of average volume when computable, unknown flow explicit. Candidates unverified, recorded to «Події — монітор» tab on weekly scan. No buy verdict ever.",
   "parameters":{"type":"object","properties":{"days":{"type":"integer"}},"required":[]}}},
+ {"type":"function","function":{"name":"scan_event_calendar",
+  "description":"Advanced event-driven scan (calendar first): EDGAR forms beyond the four-type monitor (tender SC TO-T/SC TO-I, S-4, activist SC 13D, strategic alternatives, asset sale, special dividend, liquidation, going concern, dilution 424B5), ClinicalTrials.gov phase 2/3 primary-completion windows, UK possible offers with Rule 2.6 deadlines. Candidates unverified, sponsor ticker never guessed, UK snippets are leads until RNS is read. Journal fields (probability range A/B/C, scenarios EV, bear loss, falsification, review T-30/T-7/T-1/event/+30, calibration) are recorded with candidates in «Події — монітор». An event never overrides the gates. No buy verdict ever.",
+  "parameters":{"type":"object","properties":{"days":{"type":"integer"}},"required":[]}}},
  {"type":"function","function":{"name":"record_special_situation",
   "description":"Record one verified special situation into «Особливі ситуації» tab: company, ticker, event type, deal price, expected closing, risk, source (the 8-K). Market price is fetched live in code and stamped today, never pass a remembered price; spread outside -20%..+50% is rejected as data error, not recorded. Spread and annualized computed in code, formula in words and numbers; missing closing stays нема даних. No buy verdict.",
   "parameters":{"type":"object","properties":{"company":{"type":"string"},"ticker":{"type":"string"},"event_type":{"type":"string"},"deal_price":{"type":"number"},"closing_date":{"type":"string"},"risk":{"type":"string"},"source":{"type":"string"}},"required":["company","ticker","event_type","deal_price","source"]}}},
@@ -313,6 +316,9 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "screen_events":
             from core.event_monitor import weekly_scan
             return weekly_scan(force=True) or "Монітор подій: нових великих кандидатів нема."
+        if name == "scan_event_calendar":
+            from core.advanced_events import weekly_advanced_scan
+            return weekly_advanced_scan(force=True) or "Розширений монітор подій: нових кандидатів нема."
         if name == "record_special_situation":
             from core.special_situations import record_special_situation
             ok, msg = record_special_situation(args)

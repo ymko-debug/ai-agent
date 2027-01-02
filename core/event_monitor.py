@@ -28,6 +28,12 @@ HEADER = ["Дата запису","Тип події","Компанія","Тік
           "Фінансування","Ціна до оголошення","Ліквідність $/день",
           "Падіння при зриві %","Очікувана вартість %",
           "Річна очікувана вартість %"]
+# Advanced journal columns (2 Jan 2027) appended after the monitor
+# fields; old rows keep their meaning, new rows carry the full
+# forecast fixed at discovery. Width: 23 + 17 = 40 columns (AN).
+from core.advanced_events import JOURNAL_FIELDS as _JOURNAL_FIELDS
+HEADER = HEADER + _JOURNAL_FIELDS
+_LAST_COL = "AN"
 HEADERS = {"User-Agent": "personal-research-agent contact@example.com"}
 EFTS = "https://efts.sec.gov/LATEST/search-index"
 QUERIES = [
@@ -360,6 +366,21 @@ def enrich(candidate, price_fn=None, volume_fn=None, text_fn=None,
     out["formula"] = "; ".join(formulas)
     return out
 
+_EVENT_FAMILY = {"lock-up": "lock_up", "поглинання": "merger",
+                 "спін-оф": "spin_off"}
+
+def _journal_values(c, today=None):
+    from core.advanced_events import journal_row
+    enriched = {**c,
+                "family": c.get("family") or _EVENT_FAMILY.get(c.get("event", ""), ""),
+                "discovery_price": c.get("discovery_price", c.get("price")),
+                "source_level": c.get("source_level") or "1 — першоджерело SEC EDGAR",
+                "event_date": c.get("closing") or c.get("event_date") or c.get("filed", ""),
+                "date_certainty": c.get("date_certainty") or (
+                    "точна дата закриття з файла" if c.get("closing")
+                    else "дата події з файла; закриття — нема даних")}
+    return journal_row(enriched, today=today)
+
 def build_row(c, today=None):
     day = (today or date.today()).isoformat()
     return [day, c["event"], c["company"], c["ticker"], c.get("event_date") or c.get("filed", ""),
@@ -379,7 +400,7 @@ def build_row(c, today=None):
             c.get("liquidity_usd_day","нема даних"),
             c.get("downside_pct","нема даних"),
             c.get("expected_value_pct","нема даних"),
-            c.get("annualized_ev_pct","нема даних")]
+            c.get("annualized_ev_pct","нема даних")] + _journal_values(c, today)
 
 def record_candidates(candidates, today=None, sheet_api=None, http=None):
     """Append candidates, then REREAD and count only verified rows.
@@ -401,14 +422,22 @@ def record_candidates(candidates, today=None, sheet_api=None, http=None):
         http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
                      f"{sheet_id}:batchUpdate", token,
              {"requests": [{"addSheet": {"properties": {"title": TAB}}}]})
-        rng = quote(f"{TAB}!A1:V1", safe="")
+        rng = quote(f"{TAB}!A1:{_LAST_COL}1", safe="")
         http("PUT", f"https://sheets.googleapis.com/v4/spreadsheets/"
                     f"{sheet_id}/values/{rng}?valueInputOption=USER_ENTERED",
              token, {"values": [HEADER]})
-    rng = quote(f"{TAB}!A1:V500", safe="")
+    rng = quote(f"{TAB}!A1:{_LAST_COL}500", safe="")
     values_url = (f"https://sheets.googleapis.com/v4/spreadsheets/"
                   f"{sheet_id}/values/{rng}")
     values = http("GET", values_url, token).get("values", [])
+    if not values or list(values[0]) != HEADER:
+        # Existing tab from before the journal columns: widen the
+        # header row only; data rows are never rewritten here.
+        rng = quote(f"{TAB}!A1:{_LAST_COL}1", safe="")
+        http("PUT", f"https://sheets.googleapis.com/v4/spreadsheets/"
+                    f"{sheet_id}/values/{rng}?valueInputOption=USER_ENTERED",
+             token, {"values": [HEADER]})
+        values = http("GET", values_url, token).get("values", [])
     existing = {(v[3], v[1], v[4]) for v in values[1:] if len(v) > 4}
     fresh = [c for c in candidates
              if (c["ticker"], c["event"],

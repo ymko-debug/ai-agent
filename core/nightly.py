@@ -224,6 +224,12 @@ def _event_section() -> str:
     except Exception:
         logger.exception("nightly event monitor failed")
         parts.append("📅 Монітор подій цієї ночі не спрацював.")
+    try:
+        from core.advanced_events import weekly_advanced_scan
+        parts.append(weekly_advanced_scan(today=_vienna_date()))
+    except Exception:
+        logger.exception("nightly advanced events failed")
+        parts.append("📅 Розширений монітор подій цієї ночі не спрацював.")
     return "\n\n".join(x for x in parts if x)
 
 def run_nightly() -> dict:

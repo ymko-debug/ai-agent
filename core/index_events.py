@@ -25,6 +25,56 @@ INDEXES = [
 REVIEW_MONTHS = {"Russell": {6}, "Nasdaq-100": {12},
                  "MSCI": {2, 5, 8, 11}, "S&P 500": set(range(1, 13))}
 
+# FlowRatio >= 2.0 is OUR hypothesis to test in the journal (Deep
+# Research 27 Dec 2026 found no literature threshold: fund flow is
+# not precisely public). Never presented as a proven rule.
+FLOW_RATIO_HYPOTHESIS = 2.0
+
+def flow_ratio(forced_flow_usd, avg_daily_turnover_usd):
+    """Forced passive flow / average daily turnover, formula shown.
+
+    Both inputs must come from a named source / live history; a
+    missing input stays «нема даних», the ratio is never guessed
+    from index weight alone.
+    """
+    try:
+        flow, adv = float(forced_flow_usd), float(avg_daily_turnover_usd)
+    except (TypeError, ValueError):
+        return {"flow_ratio": "нема даних",
+                "formula": "FlowRatio: нема даних, нема оцінки вимушеного потоку або середнього денного обороту з джерела"}
+    if flow <= 0 or adv <= 0:
+        return {"flow_ratio": "нема даних",
+                "formula": "FlowRatio: нема даних, потік або оборот не додатні"}
+    ratio = flow / adv
+    return {"flow_ratio": round(ratio, 2),
+            "passes_hypothesis": ratio >= FLOW_RATIO_HYPOTHESIS,
+            "formula": (f"FlowRatio = вимушений потік / середній денний оборот = "
+                        f"${flow:,.0f} / ${adv:,.0f} = {ratio:.2f} "
+                        f"(поріг ≥ {FLOW_RATIO_HYPOTHESIS:g} — наша гіпотеза для журналу, не доведене правило)")}
+
+def attach_flow_ratio(event, turnover_fn=None):
+    """Fill flow_ratio fields on one stored event in place.
+
+    Turnover = price_before x 20-day avg volume from live history
+    unless turnover_fn(ticker) supplies USD/day directly.
+    """
+    flow = event.get("forced_flow_usd")
+    adv_usd = None
+    try:
+        if turnover_fn is not None:
+            adv_usd = turnover_fn(event.get("ticker", ""))
+        elif event.get("price_before"):
+            from core.event_calendar import _history_points
+            _pts, avg_vol = _history_points(event["ticker"])
+            if avg_vol:
+                adv_usd = float(event["price_before"]) * float(avg_vol)
+    except Exception:
+        logger.exception("flow ratio turnover failed %s", event.get("ticker"))
+        adv_usd = None
+    event.update(flow_ratio(flow, adv_usd))
+    event["avg_daily_turnover_usd"] = round(adv_usd) if adv_usd else "нема даних"
+    return event
+
 def _load(key, default):
     try:
         from core.db import get_core_memory
@@ -58,6 +108,9 @@ def stored_events():
                     "event": f"{e['index']}: {action} (оголошено {e.get('announcement_date','?')})",
                     "impact": impact, "source": e.get("source", ""),
                     "price_before": e.get("price_before"),
+                    "forced_flow_usd": e.get("forced_flow_usd"),
+                    "flow_ratio": e.get("flow_ratio", "нема даних"),
+                    "flow_ratio_formula": e.get("formula", ""),
                     "holder_type": "пасивні фонди"})
     return out
 
@@ -88,6 +141,9 @@ def parse_extracted(text):
                     "announcement_date": ann.isoformat(),
                     "effective_date": eff.isoformat(),
                     "forced_buying": str(r.get("forced_buying", "")),
+                    "forced_flow_usd": (float(r["forced_flow_usd"])
+                                        if isinstance(r.get("forced_flow_usd"), (int, float))
+                                        and r["forced_flow_usd"] > 0 else None),
                     "kind": kind,
                     "source": str(r.get("source", ""))})
     return out
@@ -149,7 +205,7 @@ def weekly_check(today=None, search=None, llm=None, force=False):
         "1000, unknown якщо з тексту не видно; не гадай), "
         "announcement_date (YYYY-MM-DD), "
         "effective_date (YYYY-MM-DD), forced_buying (оцінка потоків ТІЛЬКИ "
-        "якщо є в джерелі, інакше \"\"), source (URL). Порожній масив, якщо нема.\n\n"
+        "якщо є в джерелі, інакше \"\"), forced_flow_usd (та сама оцінка числом у доларах ТІЛЬКИ якщо в джерелі є сума, інакше null; не рахуй сам), source (URL). Порожній масив, якщо нема.\n\n"
         + "\n\n".join(blocks))
     try:
         answer, _provider = llm(
@@ -167,6 +223,7 @@ def weekly_check(today=None, search=None, llm=None, force=False):
             e["price_before"] = float(price) if price else None
         except Exception:
             e["price_before"] = None
+        attach_flow_ratio(e)
     _save(_KEY, existing)
     if not added:
         return ""
@@ -176,7 +233,12 @@ def weekly_check(today=None, search=None, llm=None, force=False):
                    "unknown": "тип невідомий з джерела"}.get(e.get("kind", "unknown"), "тип невідомий")
         note = ""
         if e["action"] == "addition" and e.get("kind") == "direct":
-            note = " Кандидат події тільки якщо FlowRatio ≥ 2,0, вхід у день оголошення."
+            fr = e.get("flow_ratio")
+            note = (f" FlowRatio = {fr} ({e.get('formula','')}). "
+                    "Кандидат події тільки якщо FlowRatio ≥ 2,0 (гіпотеза), вхід у день оголошення."
+                    if isinstance(fr, (int, float)) else
+                    " FlowRatio: нема даних (нема оцінки потоку з джерела). "
+                    "Кандидат події тільки якщо FlowRatio ≥ 2,0 (гіпотеза), вхід у день оголошення.")
         if e["action"] == "deletion":
             note = " Після дати чинності перевірити через звичайні цінні ворота, не автоматична купівля."
         lines.append(f"• {e['index']}: {e['company']} ({e['ticker']}) "
