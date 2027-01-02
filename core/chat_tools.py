@@ -113,6 +113,9 @@ TOOLS = [
  {"type":"function","function":{"name":"run_in_sandbox",
   "description":"Run Python code in an isolated E2B sandbox (fresh machine per call, 60s limit, no internet) and get stdout/stderr/result/error back. Use to reproduce an error, test a fix, or check a calculation before claiming it works - pass test/fake data inside the code. The sandbox has NO access to API keys, the Google Sheet or Telegram, and nothing you run there changes the main code: a patch to the main code is only with Ruslana's word, after you show her the change and the sandbox test result.",
   "parameters":{"type":"object","properties":{"code":{"type":"string","description":"self-contained Python code, print() what you want to see"},"timeout_seconds":{"type":"integer","description":"optional, max 60"}},"required":["code"]}}},
+ {"type":"function","function":{"name":"earnings_calendar",
+  "description":"Next earnings/report dates for a BATCH of tickers (max 15 per call, call again for the rest) from primary sources only: company IR page, exchange (TSE/JPX for .T), SEC EDGAR / EDINET. Every date carries its source URL. A date is official only when read on a primary source; aggregator calendars (Zacks, MarketBeat, Kabutan) are reported as a labelled estimate, never as the date. When no official date is announced the tool says so explicitly. Results cached 7 days per ticker. Use for «Розклад звітів» and report-date questions instead of guessing windows; write only what it returns: official date + source, or «офіційної нема» + labelled estimate.",
+  "parameters":{"type":"object","properties":{"tickers":{"type":"array","items":{"type":"string"},"description":"tickers, e.g. ['2193.T','COIN','MOMO']"},"companies":{"type":"string","description":"optional comma-separated company names parallel to tickers"}},"required":["tickers"]}}},
  {"type":"function","function":{"name":"edgar_filings",
   "description":"Recent SEC EDGAR filings for a US ticker from the primary source (no key): date, form (10-K/10-Q/8-K/4/13F...), period, accession number and direct link to the filing document. Optional forms filter comma-separated, e.g. '8-K,10-Q'. Use to verify a figure or event in the filing itself and to put a primary-source link beside every key figure. Unknown ticker is an explicit error, never guess a CIK.",
   "parameters":{"type":"object","properties":{"symbol":{"type":"string"},"forms":{"type":"string"},"limit":{"type":"integer"}},"required":["symbol"]}}},
@@ -388,6 +391,10 @@ def _run_inner(name: str, args: dict) -> str:
             from core.sandbox import run_in_sandbox
             return run_in_sandbox(str(args.get("code", "")),
                                   args.get("timeout_seconds"))
+        if name == "earnings_calendar":
+            from core.earnings_calendar import earnings_calendar
+            return earnings_calendar(args.get("tickers") or [],
+                                     companies=str(args.get("companies", "")))
         if name == "edgar_filings":
             from core.edgar_fred import edgar_filings
             return edgar_filings(str(args.get("symbol", "")),
