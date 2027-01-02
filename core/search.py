@@ -1,7 +1,10 @@
 
+import logging
 import re
 import requests
 from .config import TAVILY_API_KEY
+
+logger = logging.getLogger(__name__)
 
 
 _SEARCH_SIGNALS = [
@@ -132,9 +135,8 @@ def shorten_query(query: str, limit: int = TAVILY_QUERY_LIMIT) -> str:
     if len(q) <= limit:
         return q
     cut = q[:limit].rsplit(" ", 1)[0].rstrip(" ,;:—-")
-    import logging
-    logging.getLogger("search").warning(
-        "Tavily query shortened %d -> %d chars", len(q), len(cut))
+    logger.warning("Tavily query shortened %d -> %d chars",
+                   len(q), len(cut))
     return cut
 
 
@@ -175,10 +177,17 @@ def search_web(query: str, max_results: int = 4, *,
     Internal callers keep shortening. Domains/topic/time/depth pass
     through to Tavily when given and valid."""
     if not TAVILY_API_KEY:
+        logger.warning("web_search: no Tavily key configured")
         return None
-    max_results = max(1, min(int(max_results or 4), 10))
+    try:
+        max_results = int(max_results)
+    except (TypeError, ValueError):
+        max_results = 4
+    max_results = max(1, min(max_results or 4, 10))
     q = " ".join((query or "").split())
     if strict_query and len(q) > TAVILY_QUERY_LIMIT:
+        logger.warning("web_search strict query rejected: %d chars "
+                       "> limit %d", len(q), TAVILY_QUERY_LIMIT)
         return (f"Запит задовгий: {len(q)} символів, ліміт "
                 f"{TAVILY_QUERY_LIMIT}. Перепиши короткими англійськими "
                 "ключовими словами і спробуй ще раз; кілька кутів - "
@@ -199,6 +208,12 @@ def search_web(query: str, max_results: int = 4, *,
             )
             resp.raise_for_status()
             results = resp.json().get("results", [])
+            logger.info("web_search ok query_chars=%d results=%d "
+                        "topic=%s depth=%s include=%s exclude=%s",
+                        len(query), len(results), topic or "-",
+                        search_depth or "-",
+                        _clean_domains(include_domains),
+                        _clean_domains(exclude_domains))
             if not results:
                 return None
             lines = []
@@ -211,16 +226,16 @@ def search_web(query: str, max_results: int = 4, *,
             if attempt == 0:
                 time.sleep(1.5)
                 continue
-            import logging; logging.getLogger("search").warning("Tavily timeout for query: %s", query)
+            logger.warning("Tavily timeout query_chars=%d", len(query))
             return "[Search timed out — answering from memory]"
         except requests.exceptions.ConnectionError:
-            import logging; logging.getLogger("search").warning("Tavily unreachable (connection error)")
+            logger.warning("Tavily unreachable (connection error)")
             return "[Search unavailable — answering from memory]"
         except requests.exceptions.HTTPError as e:
-            import logging; logging.getLogger("search").warning("Tavily HTTP error %s for query: %s", e, query)
+            logger.warning("Tavily HTTP error %s query_chars=%d", e, len(query))
             return None
         except Exception as e:
-            import logging; logging.getLogger("search").warning("Tavily unexpected error: %s", e)
+            logger.warning("Tavily unexpected error: %s: %s", type(e).__name__, e)
             if attempt == 0:
                 time.sleep(1.5)
                 continue

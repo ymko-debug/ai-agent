@@ -31,6 +31,7 @@ TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 EFTS_URL = "https://efts.sec.gov/LATEST/search-index"
 ARCHIVES = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}"
+EDGAR_READ_MAX_BYTES = 8_000_000
 
 FRED_BASE = "https://api.stlouisfed.org/fred"
 # Curated macro basket for cycle phase / entry timing. Alias -> series id.
@@ -377,24 +378,86 @@ def edgar_read(url: str, phrase: str = "", context_chars: int = 1200) -> str:
     from urllib.parse import urlparse
     from core.research_fetch import html_to_text
     parsed = urlparse((url or "").strip())
-    if parsed.hostname not in ("www.sec.gov", "sec.gov") or \
+    try:
+        port = parsed.port
+    except ValueError:
+        port = -1  # invalid port: refused below, never a crash
+    # Scheme/port pairing, same rule as fetch_url: http only on 80,
+    # https only on 443 (or the implicit default).
+    scheme_port_ok = port in (None, {"http": 80, "https": 443}.get(
+        parsed.scheme))
+    if parsed.scheme not in ("http", "https") or not scheme_port_ok or \
+            parsed.hostname not in ("www.sec.gov", "sec.gov") or \
             not parsed.path.startswith("/Archives/"):
+        logger.warning("edgar_read refused non-SEC-Archives URL "
+                       "scheme=%s host=%s port=%s",
+                       parsed.scheme, parsed.hostname, port)
         return ("edgar_read: тільки посилання sec.gov/Archives з "
                 "edgar_filings або edgar_search.")
+    # Stream with a hard cap: never load a huge filing into memory
+    # before checking its size (Content-Length first when present).
     try:
-        r = requests.get(url.strip(), headers=SEC_HEADERS, timeout=30)
+        # Redirects are refused, never followed: the guarantee is
+        # "only SEC Archives", and a redirect destination would not
+        # be revalidated. Archives links normally resolve directly;
+        # same allow_redirects=False pattern as fetch_url.
+        r = requests.get(url.strip(), headers=SEC_HEADERS, timeout=30,
+                         stream=True, allow_redirects=False)
+        if r.status_code in (301, 302, 303, 307, 308):
+            logger.warning("edgar_read redirect refused HTTP %s "
+                           "path=%s location_host=%s", r.status_code,
+                           parsed.path,
+                           urlparse(r.headers.get("Location", "")).hostname)
+            r.close()
+            return ("edgar_read: SEC відповів редіректом "
+                    f"(HTTP {r.status_code}), за ним не йду. "
+                    "Дай пряме посилання sec.gov/Archives.")
         r.raise_for_status()
     except Exception as e:
+        logger.warning("edgar_read fetch failed path=%s: %s: %s",
+                       parsed.path, type(e).__name__, e)
         return f"EDGAR недоступний зараз: {e}. Цифр не вигадую."
-    if len(r.content) > 8_000_000:
-        return "edgar_read: документ більший за 8 МБ, не читаю цілком."
-    text = html_to_text(r.text)
+    try:
+        declared = r.headers.get("Content-Length")
+        try:
+            declared = int(declared) if declared is not None else None
+        except (TypeError, ValueError):
+            declared = None
+        if declared is not None and declared > EDGAR_READ_MAX_BYTES:
+            logger.warning("edgar_read over cap by Content-Length %d "
+                           "path=%s", declared, parsed.path)
+            return "edgar_read: документ більший за 8 МБ, не читаю цілком."
+        chunks, total = [], 0
+        for chunk in r.iter_content(65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > EDGAR_READ_MAX_BYTES:
+                logger.warning("edgar_read over cap while streaming "
+                               "path=%s", parsed.path)
+                return ("edgar_read: документ більший за 8 МБ, "
+                        "не читаю цілком.")
+            chunks.append(chunk)
+        raw = b"".join(chunks).decode(r.encoding or "utf-8", "replace")
+    except Exception as e:
+        logger.warning("edgar_read stream failed path=%s: %s: %s",
+                       parsed.path, type(e).__name__, e)
+        return f"EDGAR недоступний зараз: {e}. Цифр не вигадую."
+    finally:
+        r.close()
+    logger.info("edgar_read ok path=%s bytes=%d phrase=%s",
+                parsed.path, total, bool((phrase or "").strip()))
+    text = html_to_text(raw)
     head = f"Source: {url.strip()}\n"
     phrase = (phrase or "").strip()
     if not phrase:
         return head + text[:12000] + ("\n[обрізано до 12000 символів; "
                 "дай phrase для точних місць]" if len(text) > 12000 else "")
-    ctx = max(200, min(int(context_chars or 1200), 4000))
+    try:
+        ctx = int(context_chars)
+    except (TypeError, ValueError):
+        ctx = 1200
+    ctx = max(200, min(ctx or 1200, 4000))
     low, needle, windows, start = text.lower(), phrase.lower(), [], 0
     while len(windows) < 5:
         i = low.find(needle, start)

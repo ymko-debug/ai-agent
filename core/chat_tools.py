@@ -23,6 +23,7 @@ TOOLS = [
     "trouble":{"type":"string","description":"біда зовні чи всередині, коротко"},
     "source":{"type":"string"}},
    "required":["company","verdict"]}}},
+ # Query limit below must equal core.search.TAVILY_QUERY_LIMIT (test-enforced).
  {"type":"function","function":{"name":"web_search",
   "description":"Search the web for current facts. Query: SHORT English keywords, max 200 chars, never the whole task; several angles = several searches; junk results (crypto blogs, sellers) = reformulate or exclude_domains, do not stop. include_domains for primary/reputable sources (sec.gov, reuters.com, company IR), topic finance/news, time_range day/week/month/year, search_depth advanced for research. Then fetch_url to READ a promising page; snippets alone are not evidence. Figures only from primary sources with link and date; secondary labelled secondary; never invent figures.",
   "parameters":{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer"},"include_domains":{"type":"array","items":{"type":"string"}},"exclude_domains":{"type":"array","items":{"type":"string"}},"topic":{"type":"string","enum":["general","news","finance"]},"time_range":{"type":"string","enum":["day","week","month","year"]},"search_depth":{"type":"string","enum":["basic","advanced"]}},"required":["query"]}}},
@@ -185,7 +186,7 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "web_search":
             from core.search import search_web
             out = search_web(str(args.get("query","")),
-                             max_results=int(args.get("max_results") or 5),
+                             max_results=args.get("max_results") or 5,
                              include_domains=args.get("include_domains"),
                              exclude_domains=args.get("exclude_domains"),
                              topic=str(args.get("topic","")),
@@ -196,7 +197,7 @@ def _run_inner(name: str, args: dict) -> str:
         if name == "fetch_url":
             from core.research_fetch import fetch_url
             return fetch_url(str(args.get("url","")),
-                             max_chars=int(args.get("max_chars") or 12000))
+                             max_chars=args.get("max_chars") or 12000)
         if name == "edgar_read":
             from core.edgar_fred import edgar_read
             return edgar_read(str(args.get("url","")),
