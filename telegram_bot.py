@@ -107,24 +107,62 @@ def send_message(chat_id: int, text: str) -> None:
             logger.exception("Telegram sendMessage network error")
 
 
+# One shared client: a fresh httpx.Client every 4s meant a fresh
+# DNS+TLS handshake per typing ping; on 2 Jan 2027 that path hit
+# Errno 101 "Network is unreachable" while sendMessage worked, so
+# she saw no «working» sign at all. Reuse connections, short
+# timeout, and log a failure streak once (not a traceback every 4s).
+_chat_action_client = None  # lazy: import must not open sockets
+
+
+def _get_chat_action_client():
+    global _chat_action_client
+    if _chat_action_client is None:
+        with _chat_action_lock:
+            if _chat_action_client is None:
+                _chat_action_client = httpx.Client(timeout=5)
+    return _chat_action_client
+_chat_action_failures = 0
+_chat_action_lock = threading.Lock()
+
+
+def _chat_action_failed(detail: str) -> None:
+    global _chat_action_failures
+    with _chat_action_lock:
+        _chat_action_failures += 1
+        n = _chat_action_failures
+    if n == 1:
+        logger.warning("Telegram sendChatAction FAILED (typing "
+                       "indicator invisible): %s", detail)
+    elif n % 15 == 0:
+        logger.warning("Telegram sendChatAction still failing "
+                       "(%d in a row): %s", n, detail)
+
+
 def send_chat_action(chat_id: int, action: str = "typing") -> None:
     """Show «друкує…» in the chat. Telegram keeps it for ~5 seconds,
-    so long work must repeat it (see typing_indicator). Free, no quota
-    worth mentioning; failures are logged, never raised -- the
-    indicator must not break the actual reply."""
+    so long work must repeat it (see typing_indicator). Failures are
+    logged once per streak, never raised -- the indicator must not
+    break the actual reply. The «взяв» status message is the
+    reliable visible sign; typing is only a bonus."""
+    global _chat_action_failures
     try:
-        with httpx.Client(timeout=10) as client:
-            resp = client.post(
-                _api_url("sendChatAction"),
-                json={"chat_id": chat_id, "action": action},
-            )
+        resp = _get_chat_action_client().post(
+            _api_url("sendChatAction"),
+            json={"chat_id": chat_id, "action": action},
+        )
         if resp.status_code >= 400:
-            logger.warning(
-                "Telegram sendChatAction failed: %s %s",
-                resp.status_code, resp.text[:200],
-            )
-    except Exception:
-        logger.exception("Telegram sendChatAction network error")
+            _chat_action_failed(
+                f"HTTP {resp.status_code} {resp.text[:200]}")
+            return
+        with _chat_action_lock:
+            recovered = _chat_action_failures
+            _chat_action_failures = 0
+        if recovered:
+            logger.info("Telegram sendChatAction recovered after "
+                        "%d failures", recovered)
+    except Exception as e:
+        _chat_action_failed(f"{type(e).__name__}: {e}")
 
 
 TAKEN_STATUS = "⏳ Взяв завдання, працюю…"
@@ -212,9 +250,15 @@ def parse_update(update: dict) -> Optional[dict]:
 def process_text_and_reply(chat_id: int, user_id: int, text: str,
                            announce: bool = True) -> None:
     session_id = f"tg_{user_id}"
-    # One task at a time, arrival order, save inside the turn: parallel
-    # tasks overwrote each other's sheet row (29 Dec 2026).
-    with session_turn(session_id), typing_indicator(chat_id, announce=announce):
+    # «Взяв» BEFORE the queue: inside session_turn a second message
+    # was invisible until the first task finished (2 Jan 2027 she
+    # could not tell queued from asleep). One task at a time,
+    # arrival order, save inside the turn (29 Dec 2026 row overwrite).
+    if announce:
+        send_message(chat_id, TAKEN_STATUS)
+        logger.info("telegram task taken/queued user=%s chars=%d",
+                    user_id, len(text or ""))
+    with session_turn(session_id), typing_indicator(chat_id, announce=False):
         try:
             save_message(session_id, "user", text)
             result = process_user_message(
@@ -227,7 +271,10 @@ def process_text_and_reply(chat_id: int, user_id: int, text: str,
             save_message(session_id, "assistant", answer)
             send_message(chat_id, answer)
         except Exception:
-            logger.exception("Telegram text processing failed for %s", user_id)
+            logger.exception("Telegram text processing FAILED user=%s "
+                             "chat=%s chars=%d (something went wrong; "
+                             "user sent the generic failure reply)",
+                             user_id, chat_id, len(text or ""))
             send_message(chat_id, "Щось пішло не так. Спробуй, будь ласка, ще раз.")
 
 
@@ -251,7 +298,8 @@ def process_document_and_reply(
         )
         return
 
-    with session_turn(session_id), typing_indicator(chat_id):
+    send_message(chat_id, TAKEN_STATUS)
+    with session_turn(session_id), typing_indicator(chat_id, announce=False):
         _process_pdf_and_reply(chat_id, session_id, file_id,
                                display_name, caption)
 
@@ -332,8 +380,9 @@ def process_voice_and_reply(chat_id: int, user_id: int, file_id: str) -> None:
             send_message(chat_id, "Голосове порожнє, нічого не розчув.")
             return
         send_message(chat_id, f"🎙 Почув: «{text}»")
-        # Status already sent above; typing continues in the inner call.
-        process_text_and_reply(chat_id, user_id, text, announce=False)
+        # announce=True: the inner call may queue behind another
+        # task, and queued must stay visible.
+        process_text_and_reply(chat_id, user_id, text, announce=True)
 
 
 COMMANDS = {
@@ -356,7 +405,8 @@ HELP_TEXT = ("Що я вмію:\n"
 def process_improve_and_reply(chat_id: int, user_id: int = None) -> None:
     """«/improve» — improvement review only when Ruslana presses it.
     No daily schedule; NVIDIA is called only here."""
-    with session_turn(f"tg_{user_id or chat_id}"), typing_indicator(chat_id):
+    send_message(chat_id, TAKEN_STATUS)
+    with session_turn(f"tg_{user_id or chat_id}"), typing_indicator(chat_id, announce=False):
         try:
             from core.background import run_background
             result = run_background(trigger="improve")

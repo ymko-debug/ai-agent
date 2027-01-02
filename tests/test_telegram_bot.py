@@ -169,9 +169,8 @@ def test_send_chat_action_posts_typing(monkeypatch):
     resp = MagicMock(status_code=200)
     client = MagicMock()
     client.post.return_value = resp
-    client.__enter__.return_value = client
-    client.__exit__.return_value = False
-    with patch.object(telegram_bot.httpx, "Client", return_value=client):
+    with patch.object(telegram_bot, "_get_chat_action_client",
+                      return_value=client):
         telegram_bot.send_chat_action(222)
     url, kwargs = client.post.call_args[0][0], client.post.call_args[1]
     assert url.endswith("/sendChatAction")
@@ -180,6 +179,8 @@ def test_send_chat_action_posts_typing(monkeypatch):
 
 def test_send_chat_action_failure_never_raises(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
-    with patch.object(telegram_bot.httpx, "Client",
-                      side_effect=RuntimeError("down")):
+    client = MagicMock()
+    client.post.side_effect = RuntimeError("down")
+    with patch.object(telegram_bot, "_get_chat_action_client",
+                      return_value=client):
         telegram_bot.send_chat_action(222)  # must not raise

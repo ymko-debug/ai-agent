@@ -220,9 +220,9 @@ def call_openrouter_model(messages: Messages, model: str,
 
 def call_nvidia(messages: Messages, task_type: str = "synthesis") -> str:
     """
-    NVIDIA NIM call — Kimi K3.1 Pro for analytical roles
-    (synthesis/summarize/research/deep_plan, switched from Nemotron
-    2026-12-30), Kimi for general, Nemotron for other fallbacks.
+    NVIDIA NIM call — Nemotron for analytical roles
+    (synthesis/summarize/research/deep_plan; Kimi removed as
+    primary 2 Jan 2027 after 3/3 live timeouts), Nemotron general.
     Applies role-specific temperature and token cap to prevent verbosity.
     TOOL_FORMAT_REMINDER injected only when task_type is a tool-calling role.
     """
@@ -236,7 +236,7 @@ def call_nvidia(messages: Messages, task_type: str = "synthesis") -> str:
     if task_type in TOOL_CALLING_ROLES:
         system_text = system_text + "\n" + TOOL_FORMAT_REMINDER
 
-    # Synthesis is a one-line nightly verdict: 90s is enough for Kimi
+    # Synthesis is a one-line nightly verdict: 90s is enough
     # and a timeout must reach the Gemini fallback fast (31 Dec 2026:
     # 150s x SDK retries ate the whole nightly window). Research and
     # deep_plan keep 150s - they read documents, not one-liners.
@@ -300,13 +300,13 @@ def route_llm(
     Routes to the right model based on task_type.
 
     Task type → Model mapping (see config.py TASK_MODEL_MAP):
-      general   → runner lanes (GLM primary, Kimi fallback, tool-calling)
+      general   → runner lanes (GLM, Nemotron, Kimi 60s last)
       executor  → MiniMax M2.5            (background, 100% JSON compliance)
       planner   → Gemini 2.5 Flash-Lite   (background, decomposition)
       checker   → Nemotron Lightning free (classification, near-zero cost)
-      synthesis → NVIDIA Kimi K3.1 Pro, fallback Gemini 2.5 Flash-Lite
+      synthesis → NVIDIA Nemotron, fallback Gemini 2.5 Flash-Lite
                   (diverse provider/model, not the GLM chat model)
-      summarize → NVIDIA Kimi K3.1 Pro, same diverse fallback
+      summarize → NVIDIA Nemotron, same diverse fallback
 
     Claude is kept only as:
       - manual override via provider_override="Claude"
@@ -342,7 +342,7 @@ def route_llm(
         if task_type in NVIDIA_ROLES:
             if NVIDIA_API_KEY:
                 try:
-                    return call_nvidia(scoped, task_type=task_type), "NVIDIA-Kimi"
+                    return call_nvidia(scoped, task_type=task_type), "NVIDIA-Nemotron"
                 except Exception as e:
                     logger.warning(
                         f"NVIDIA {task_type} failed, falling back to "
@@ -375,8 +375,8 @@ def route_llm(
                         f"OpenRouter/{OPENROUTER_MODEL_PLANNER} shrunk "
                         f"retry failed: {e}")
 
-        # ── General chat: single runner path (GLM primary, Kimi
-        # fallback, both with tools; guards + run log inside) ─────────
+        # ── General chat: single runner path (GLM, Nemotron, Kimi
+        # 60s last, all with tools; guards + run log inside) ─────────
         if task_type == "general":
             from core.runner import run_conversation
             return run_conversation(scoped, channel=channel)

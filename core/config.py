@@ -25,13 +25,17 @@ OPENROUTER_MODEL_PLANNER    = "google/gemini-2.5-flash-lite"
 OPENROUTER_MODEL_CHECKER    = "nvidia/nemotron-3.5-lightning:free"
 
 NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
-NVIDIA_CHAT_MODEL = os.getenv("NVIDIA_CHAT_MODEL", "moonshotai/kimi-k3.1-pro")
-# Analytical primary (runner analytical lane + synthesis/research roles).
-# Separate env name so an old NVIDIA_CHAT_MODEL override on the host
-# cannot silently change the analytical model. Same NVIDIA endpoint
-# and NVIDIA_API_KEY as Nemotron; exact catalog id verified 30 Dec 2026.
+NVIDIA_CHAT_MODEL = os.getenv("NVIDIA_CHAT_MODEL", NVIDIA_MODEL)
+# Kimi K3.1 Pro timed out live 3/3 as analytical primary (31 Dec
+# nightly synthesis, two analytical calls 2 Jan 2027, 180s each).
+# 2 Jan 2027: Nemotron back as the NVIDIA model; Kimi stays only as
+# a 60s last-resort lane in the runner, never primary. An explicit
+# NVIDIA_ANALYTICAL_MODEL env override on the host still wins, so
+# check Render env if logs show Kimi again.
 NVIDIA_ANALYTICAL_MODEL = os.getenv(
-    "NVIDIA_ANALYTICAL_MODEL", "moonshotai/kimi-k3.1-pro")
+    "NVIDIA_ANALYTICAL_MODEL", NVIDIA_MODEL)
+NVIDIA_KIMI_MODEL = os.getenv(
+    "NVIDIA_KIMI_MODEL", "moonshotai/kimi-k3.1-pro")
 NVIDIA_ROLES = {"synthesis", "summarize", "research", "deep_plan"}
 
 NVIDIA_MAX_TOKENS = {

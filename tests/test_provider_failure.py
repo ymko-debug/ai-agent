@@ -45,9 +45,9 @@ def test_call_nvidia_empty_raises_with_reason():
                             task_type="synthesis")
 
 
-def test_synthesis_uses_kimi_analytical_model():
-    # 30 Dec 2026 switch: synthesis primary is Kimi K3.1 Pro on the
-    # NVIDIA endpoint, not Nemotron.
+def test_synthesis_uses_nemotron_model():
+    # 2 Jan 2027 switch back: Kimi timed out 3/3 as primary, so
+    # synthesis primary is Nemotron on the NVIDIA endpoint.
     client = MagicMock()
     client.chat.completions.create.return_value = SimpleNamespace(
         choices=[SimpleNamespace(
@@ -59,7 +59,7 @@ def test_synthesis_uses_kimi_analytical_model():
             [{"role": "user", "content": "hi"}],
             task_type="synthesis") == "готово"
     kwargs = client.chat.completions.create.call_args.kwargs
-    assert kwargs["model"] == "moonshotai/kimi-k3.1-pro"
+    assert "nemotron" in kwargs["model"]
 
 
 def test_shrink_messages_clips_long_body_keeps_system():

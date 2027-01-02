@@ -5,8 +5,9 @@ One loop for every model lane, routed by task type in code (Ruslana,
 (Kimi fallback); analytical work — sheet checks for duplicates and
 order, company разбор with a conclusion, comparisons, thesis checks,
 run-log error analysis, improvement proposals, document synthesis —
-goes to Kimi K3.1 Pro first (NVIDIA catalog, switched from Nemotron
-2026-12-30), GLM fallback, Nemotron last. A long
+goes to GLM first (proven live author 2 Jan 2027), Nemotron
+second (fails empty fast, cheap fallback), Kimi last at 60s only
+(Kimi timed out 3/3 as primary, 31 Dec-2 Jan). A long
 analysis is acceptable, a wrong one is not. The fallback also gets
 tools, not text only. Guards in code, not in hope:
 empty answer = failure and lane switch; printed tool calls executed
@@ -102,31 +103,32 @@ def classify_task(text: str) -> str:
 
 def lanes_for(task_type: str) -> list:
     from core.config import (OPENROUTER_API_KEY, OPENROUTER_MODEL_AGENTIC,
-                             NVIDIA_API_KEY, NVIDIA_ANALYTICAL_MODEL,
-                             NVIDIA_CHAT_MODEL, NVIDIA_MODEL)
+                             NVIDIA_API_KEY, NVIDIA_KIMI_MODEL,
+                             NVIDIA_MODEL)
     glm = ({"label": f"OpenRouter/{OPENROUTER_MODEL_AGENTIC.split('/')[-1]}",
             "kind": "glm", "model": OPENROUTER_MODEL_AGENTIC,
             "base_url": "https://openrouter.ai/api/v1",
-            "api_key": OPENROUTER_API_KEY} if OPENROUTER_API_KEY else None)
+            "api_key": OPENROUTER_API_KEY,
+            "timeout": 180 if task_type == "analytical" else 90}
+           if OPENROUTER_API_KEY else None)
     nemotron = ({"label": "NVIDIA/Nemotron", "kind": "nemotron",
                  "model": NVIDIA_MODEL,
                  "base_url": "https://integrate.api.nvidia.com/v1",
                  "api_key": NVIDIA_API_KEY, "timeout": 180}
                 if NVIDIA_API_KEY else None)
     kimi = ({"label": "NVIDIA/Kimi", "kind": "kimi",
-             "model": (NVIDIA_ANALYTICAL_MODEL
-                       if task_type == "analytical"
-                       else NVIDIA_CHAT_MODEL),
+             "model": NVIDIA_KIMI_MODEL,
              "base_url": "https://integrate.api.nvidia.com/v1",
              "api_key": NVIDIA_API_KEY,
-             # Analytical Kimi thinks long like Nemotron did; fast
-             # fallback keeps the 90s default so chat never hangs.
-             "timeout": 180 if task_type == "analytical" else 90}
+             # Last resort only, 60s: as primary Kimi burned a dead
+             # 180s on every analytical task before fallback started.
+             "timeout": 60}
             if NVIDIA_API_KEY else None)
-    # Analytical: Kimi K3.1 Pro first, GLM fallback, Nemotron last.
-    # Fast: GLM answers now, Kimi fallback — unchanged.
-    order = ([kimi, glm, nemotron] if task_type == "analytical"
-             else [glm, kimi])
+    # Analytical: GLM first (only lane proven to author a good
+    # analytical answer live), Nemotron second (empty-fast failure
+    # makes it a cheap fallback), Kimi 60s last. Fast: same order;
+    # Kimi is never primary anywhere.
+    order = [glm, nemotron, kimi]
     return [lane for lane in order if lane]
 
 
@@ -267,7 +269,22 @@ def _run_lane(messages, lane, max_rounds, events, errors,
                     args = json.loads(tc.function.arguments or "{}")
                 except json.JSONDecodeError:
                     args = {}
-                result = ct._run(tc.function.name, args)
+                logger.info("runner tool start lane=%s tool=%s",
+                            lane["label"], tc.function.name)
+                _tt = time.perf_counter()
+                try:
+                    result = ct._run(tc.function.name, args)
+                except Exception:
+                    logger.exception(
+                        "runner tool FAILED lane=%s tool=%s after %.1fs "
+                        "(something went wrong in the tool)",
+                        lane["label"], tc.function.name,
+                        time.perf_counter() - _tt)
+                    raise
+                logger.info("runner tool done lane=%s tool=%s %.1fs "
+                            "result_chars=%d", lane["label"],
+                            tc.function.name, time.perf_counter() - _tt,
+                            len(str(result or "")))
                 events.append({"name": tc.function.name, "args": args,
                                "result": result})
                 msgs.append({"role": "tool", "tool_call_id": tc.id,
@@ -281,6 +298,9 @@ def _run_lane(messages, lane, max_rounds, events, errors,
         clean, executed = execute_text_tool_calls_detailed(raw)
         if executed:
             for name, args, result in executed:
+                logger.info("runner tool done lane=%s tool=%s "
+                            "(text call) result_chars=%d",
+                            lane["label"], name, len(str(result or "")))
                 events.append({"name": name, "args": args, "result": result})
             msgs.append({"role": "assistant", "content": clean or "Виконую."})
             facts = "; ".join(f"{n}: {r}" for n, _, r in executed)
@@ -337,17 +357,33 @@ def run_conversation(messages, lanes=None, channel="web",
     t0 = time.perf_counter()
     answer, provider, fallback = None, "Error", False
     for i, lane in enumerate(lanes):
+        logger.info("runner lane start route=%s lane=%s model=%s "
+                    "timeout=%ss max_rounds=%d attempt=%d/%d",
+                    task_type, lane["label"], lane.get("model"),
+                    lane.get("timeout", 90), max_rounds, i + 1, len(lanes))
+        _lt = time.perf_counter()
         try:
             answer = _run_lane(messages, lane, max_rounds, events, errors,
                                task_type=task_type, user_input=user_input,
                                checkpoint_state=checkpoint)
             provider = lane["label"]
             fallback = i > 0
+            logger.info("runner lane done lane=%s %.1fs tools=%d "
+                        "answer_chars=%d fallback=%s", lane["label"],
+                        time.perf_counter() - _lt, len(events),
+                        len(answer or ""), fallback)
             break
         except Exception as e:
-            logger.warning("runner lane %s failed: %s", lane["label"], e)
+            logger.warning("runner lane %s FAILED after %.1fs: %s: %s "
+                           "(something went wrong; trying next lane)",
+                           lane["label"], time.perf_counter() - _lt,
+                           type(e).__name__, e)
             errors.append(f"{lane['label']}: {e}")
     if answer is None:
+        logger.error("runner ALL LANES FAILED route=%s lanes=%s "
+                     "errors=%s (something went wrong; user told "
+                     "models did not answer)", task_type,
+                     [l["label"] for l in lanes], errors)
         answer = ("Моделі не відповіли (основна і запасна). "
                   "Спробуй, будь ласка, ще раз за хвилину.")
     entry = {"channel": channel, "input": user_input,
@@ -358,4 +394,8 @@ def run_conversation(messages, lanes=None, channel="web",
     if checkpoint:
         entry["checkpoint"] = checkpoint
     record_run(entry)
+    logger.info("runner completion route=%s provider=%s fallback=%s "
+                "duration=%.1fs tools=%d errors=%d", task_type,
+                provider, fallback, entry["duration_s"], len(events),
+                len(errors))
     return answer, provider
