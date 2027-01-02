@@ -332,14 +332,27 @@ def initdb():
             cur.execute("ALTER TABLE telegram_updates ENABLE ROW LEVEL SECURITY")
 
             # Retention-cleanup indexes: deletes filter on these columns.
+            # Plain CREATE INDEX (not CONCURRENTLY, which cannot run in
+            # this init transaction): first build takes a brief write
+            # lock; these tables are small, and IF NOT EXISTS makes
+            # every later startup a no-op.
+            # RLS note: every table above ENABLEs ROW LEVEL SECURITY
+            # with no policy. That is safe only while the app connects
+            # as the table owner (owners bypass RLS). If DATABASE_URL
+            # ever moves to a restricted role, retention deletes will
+            # fail per table and be logged by purge_retention, never
+            # silently succeed; add a policy for that role first.
             cur.execute("CREATE INDEX IF NOT EXISTS idx_llm_traces_ts "
                         "ON llm_traces(ts)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_call_log_timestamp "
                         "ON call_log(timestamp)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_telegram_updates_seen_at "
                         "ON telegram_updates(seen_at)")
-            cur.execute("CREATE INDEX IF NOT EXISTS idx_active_tasks_updated_at "
-                        "ON active_tasks(updated_at)")
+            # Partial: retention only ever scans stale 'pending' rows.
+            cur.execute("CREATE INDEX IF NOT EXISTS "
+                        "idx_active_tasks_pending_updated "
+                        "ON active_tasks(updated_at) "
+                        "WHERE task_status = 'pending'")
 
             # RC17: HNSW vector index
             cur.execute("""
@@ -755,64 +768,113 @@ RETENTION_DAYS = {
 }
 RETENTION_BATCH = 10000  # per table per startup; next wake continues
 
-_RETENTION_SQL = {
-    # ctid subquery = bounded batch, no long table lock on first run.
-    "llm_traces": """
-        DELETE FROM llm_traces WHERE ctid IN (
-            SELECT ctid FROM llm_traces
-            WHERE ts < NOW() - INTERVAL '1 day' * %s
-            LIMIT %s)""",
-    # Both the timestamp AND the text date must be old, so a legacy row
+# Predicates only; purge_retention wraps them in a ctid-bounded DELETE
+# (or a bounded COUNT in dry-run). call_log has two variants because
+# its `date` column type decides the comparison: the schema declared
+# in initdb is `date TEXT NOT NULL` and log_call writes
+# strftime("%Y-%m-%d"), so text comparison against TO_CHAR(...) is
+# correct for that schema (ISO dates sort lexicographically), while a
+# pre-existing DATE column (CREATE TABLE IF NOT EXISTS would not have
+# converted it) needs `date < CURRENT_DATE - %s` — comparing DATE to
+# TO_CHAR text raises "operator does not exist: date < text" and the
+# table would be skipped every startup. purge_retention therefore
+# reads the real column type from information_schema and picks the
+# variant; an unexpected type skips call_log with a warning (failed,
+# not empty) instead of guessing.
+_RETENTION_PREDICATE = {
+    "llm_traces": "ts < NOW() - INTERVAL '1 day' * %s",
+    # Both the timestamp AND the date must be old, so a legacy row
     # with a backfilled timestamp can never delete a recent counted call.
-    "call_log": """
-        DELETE FROM call_log WHERE ctid IN (
-            SELECT ctid FROM call_log
-            WHERE timestamp < NOW() - INTERVAL '1 day' * %s
-              AND date < TO_CHAR(CURRENT_DATE - %s, 'YYYY-MM-DD')
-            LIMIT %s)""",
-    "telegram_updates": """
-        DELETE FROM telegram_updates WHERE ctid IN (
-            SELECT ctid FROM telegram_updates
-            WHERE seen_at < NOW() - INTERVAL '1 day' * %s
-            LIMIT %s)""",
-    "active_tasks": """
-        DELETE FROM active_tasks WHERE ctid IN (
-            SELECT ctid FROM active_tasks
-            WHERE task_status = 'pending'
-              AND updated_at < NOW() - INTERVAL '1 day' * %s
-            LIMIT %s)""",
+    "call_log_text": ("timestamp < NOW() - INTERVAL '1 day' * %s "
+                      "AND date < TO_CHAR(CURRENT_DATE - %s, 'YYYY-MM-DD')"),
+    "call_log_date": ("timestamp < NOW() - INTERVAL '1 day' * %s "
+                      "AND date < CURRENT_DATE - %s"),
+    "telegram_updates": "seen_at < NOW() - INTERVAL '1 day' * %s",
+    # Policy, explicit: a pending HITL task untouched for 30+ days is
+    # deleted. "Resume days later" inside 30 days is safe; a resume
+    # after 30+ days of silence is not (Ruslana's window, 31.12.2026).
+    "active_tasks": ("task_status = 'pending' "
+                     "AND updated_at < NOW() - INTERVAL '1 day' * %s"),
 }
 
+
+def _call_log_predicate(cur) -> str | None:
+    """Pick the call_log predicate for the live `date` column type."""
+    cur.execute(
+        "SELECT data_type FROM information_schema.columns "
+        "WHERE table_name='call_log' AND column_name='date'")
+    row = cur.fetchone()
+    data_type = row[0] if row else None
+    if data_type in ("text", "character varying", "character"):
+        return _RETENTION_PREDICATE["call_log_text"]
+    if data_type == "date":
+        return _RETENTION_PREDICATE["call_log_date"]
+    logger.warning("Retention: call_log.date type %r unexpected, "
+                   "call_log skipped (not treated as empty)", data_type)
+    return None
+
+
 def purge_retention(days: dict | None = None,
-                    batch: int = RETENTION_BATCH) -> dict:
+                    batch: int = RETENTION_BATCH,
+                    dry_run: bool = False) -> dict:
     """Delete rows past their retention window. Returns {table: deleted}.
 
     Each table runs in its own transaction: one failing table (e.g. not
     created yet on an old database) is logged and skipped, never blocks
     the others and never crashes startup.
+
+    dry_run=True deletes nothing: it counts, per table, the bounded
+    batch a real run would delete next and logs it as an audit line,
+    so the effect can be checked before trusting the windows.
     """
+    if isinstance(batch, bool) or not isinstance(batch, int) or batch <= 0:
+        logger.warning("Retention: bad batch %r, nothing deleted", batch)
+        return {table: 0 for table in RETENTION_DAYS}
     windows = {**RETENTION_DAYS, **(days or {})}
     deleted = {}
-    for table, sql in _RETENTION_SQL.items():
+    for table in RETENTION_DAYS:
         window = windows[table]
-        if not isinstance(window, int) or window <= 0:
+        if isinstance(window, bool) or not isinstance(window, int) \
+                or window <= 0:
             logger.warning("Retention: bad window for %s: %r, skipped",
                            table, window)
             deleted[table] = 0
             continue
-        params = ((window, window, batch) if table == "call_log"
-                  else (window, batch))
         try:
             with DbConn() as conn:
                 with conn.cursor() as cur:
-                    cur.execute(sql, params)
-                    deleted[table] = cur.rowcount
+                    if table == "call_log":
+                        predicate = _call_log_predicate(cur)
+                        if predicate is None:
+                            deleted[table] = 0
+                            continue
+                        params = (window, window, batch)
+                    else:
+                        predicate = _RETENTION_PREDICATE[table]
+                        params = (window, batch)
+                    # ctid subquery = bounded batch, no long table lock.
+                    bounded = (f"SELECT ctid FROM {table} "
+                               f"WHERE {predicate} LIMIT %s")
+                    if dry_run:
+                        cur.execute(
+                            f"SELECT COUNT(*) FROM ({bounded}) AS batch",
+                            params)
+                        row = cur.fetchone()
+                        deleted[table] = row[0] if row else 0
+                    else:
+                        cur.execute(
+                            f"DELETE FROM {table} WHERE ctid IN ({bounded})",
+                            params)
+                        deleted[table] = cur.rowcount
         except Exception as e:
             logger.warning("Retention cleanup failed for %s: %s", table, e)
             deleted[table] = 0
     total = sum(deleted.values())
-    if total:
-        logger.info("Retention cleanup deleted %s rows: %s", total, deleted)
+    # Audit line every run, including zero: "ran, nothing to delete"
+    # must be distinguishable from "never ran / silently failed".
+    logger.info("Retention cleanup %s %s rows: %s",
+                "dry-run would delete" if dry_run else "deleted",
+                total, deleted)
     return deleted
 
 # ── HITL: Task Management ──────────────────────────────────────────────────────
