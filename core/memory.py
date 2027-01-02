@@ -17,7 +17,7 @@
 # ─────────────────────────────────────────────────────────────────
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional, Dict, List
 
 from .config import DB_PATH
@@ -28,6 +28,48 @@ logger = logging.getLogger("memory")
 # ── Layer 3: Core Persistent Memory ────────────────────────────────────────────
 
 # Note: Table initialization and DB operations for Core Memory have been explicitly moved to core/db.py
+
+
+def expiry_date_str(value) -> str:
+    """Normalise a DB expires_at (datetime/date/str/None) to YYYY-MM-DD or ''.
+
+    psycopg2 returns TIMESTAMP columns as datetime; slicing them like
+    strings crashed prompt building (2027-01-02). Never slice raw DB dates.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()[:10]
+    return str(value)[:10]
+
+
+def _not_expired(value) -> bool:
+    """True if no expiry or expiry is in the future; any DB date type.
+
+    Date-only values (date object or 'YYYY-MM-DD' string) stay valid
+    through their expiry day; comparing them lexicographically against a
+    full timestamp would expire them at the start of that day. Empty
+    string means no expiry, same as None; trailing Z means UTC.
+    """
+    if value is None or value == "":
+        return True
+    if isinstance(value, datetime):
+        return value > datetime.now(value.tzinfo)
+    if isinstance(value, date):
+        return value >= date.today()
+    text = str(value).strip()
+    if text.endswith(("Z", "z")):
+        # fromisoformat before Python 3.11 rejects a trailing Z.
+        text = text[:-1] + "+00:00"
+    try:
+        if "T" in text or " " in text:
+            parsed = datetime.fromisoformat(text)
+            return parsed > datetime.now(parsed.tzinfo)
+        return date.fromisoformat(text[:10]) >= date.today()
+    except ValueError:
+        # Unparseable expiry: keep the fact rather than silently drop it.
+        logger.warning(f"Unparseable expires_at {value!r}; keeping fact")
+        return True
 
 
 def delete_core_memory(namespace: str, key: str) -> bool:
@@ -44,15 +86,13 @@ def delete_core_memory(namespace: str, key: str) -> bool:
 
 def format_memory_by_namespace(namespaces: list[str], exclude_expired: bool = True) -> str:
     from core.db import get_core_memory
-    from datetime import datetime
     entries = get_core_memory()
     lines = []
     for ns in namespaces:
         ns_entries = [
             e for e in entries
             if e["namespace"] == ns
-            and (not exclude_expired or not e["expires_at"]
-                 or e["expires_at"] > datetime.now().isoformat())
+            and (not exclude_expired or _not_expired(e.get("expires_at")))
         ]
         if ns_entries:
             lines.append(f"[{ns}]")
@@ -84,7 +124,8 @@ def format_core_memory_for_prompt(current_query: str = "", memory_types: list[st
 
     lines = []
     for f in facts:
-        exp = f"  [expires {f['expires_at'][:10]}]" if f.get("expires_at") else ""
+        exp_date = expiry_date_str(f.get("expires_at"))
+        exp = f"  [expires {exp_date}]" if exp_date else ""
         lines.append(f"  {f['namespace']}:{f['key']} = {f['value']}{exp}")
     return "\n".join(lines)
 

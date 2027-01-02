@@ -285,6 +285,7 @@ def dispatch_tool(tool_name: str, tool_input: dict, session_id: str) -> Any:
         if not entries:
             return "Memory is empty."
 
+        from core.memory import expiry_date_str
         grouped = {}
         for e in entries:
             grouped.setdefault(e["namespace"], []).append(e)
@@ -293,7 +294,8 @@ def dispatch_tool(tool_name: str, tool_input: dict, session_id: str) -> Any:
         for ns_key in sorted(grouped.keys()):
             lines.append(f"\n[{ns_key}]")
             for e in grouped[ns_key]:
-                exp = f", expires {e['expires_at'][:10]}" if e["expires_at"] else ""
+                exp_date = expiry_date_str(e.get("expires_at"))
+                exp = f", expires {exp_date}" if exp_date else ""
                 lines.append(
                     f"  {e['key']} = {e['value']}  "
                     f"(conf={e['confidence']:.2f}, src={e['source']}{exp})"
