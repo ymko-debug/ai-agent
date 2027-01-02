@@ -155,7 +155,10 @@ def test_parse_extracted_forced_flow_numeric_only_from_source():
     assert rows[1]["forced_flow_usd"] is None
 
 
-def test_weekly_advanced_scan_monday_only_and_sections():
+def test_weekly_advanced_scan_monday_only_and_sections(monkeypatch):
+    import core.advanced_events as ae
+    monkeypatch.setattr(ae, "_save", lambda state: None)
+    monkeypatch.setattr(ae, "_state", lambda: {})
     assert weekly_advanced_scan(date(2027, 1, 5)) == ""  # Tuesday
     text = weekly_advanced_scan(
         date(2027, 1, 4), force=True,  # Monday
@@ -165,6 +168,7 @@ def test_weekly_advanced_scan_monday_only_and_sections():
                               "family": "activist", "source": "SEC EDGAR"}],
         clinical=lambda today: [],
         uk=lambda today: [{"event_date": "2027-02-12",
-                           "date_certainty": "точна", "source": "RNS lead"}])
+                           "date_certainty": "точна", "source": "RNS lead"}],
+        record=lambda candidates, today: (len(candidates), ""))
     assert "SC 13D" in text and "Rule 2.6" in text
     assert "Вердикту купувати нема" in text

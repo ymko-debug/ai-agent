@@ -199,12 +199,13 @@ def scan_edgar_forms(days=7, today=None, fetch=None, limit=20):
     end = today or date.today()
     start = end - timedelta(days=max(1, int(days)))
     fetch = fetch or _fetch
-    out, seen = [], set()
+    out, seen, failures = [], set(), 0
     for kind, form, phrase in EDGAR_FORM_QUERIES:
         try:
             hits = _parse_hits(fetch(form, phrase, start, end), kind)
         except Exception:
             logger.exception("edgar form scan failed %s", form)
+            failures += 1
             continue
         for h in hits:
             key = (h["cik"], h["filed"], kind)
@@ -219,7 +220,12 @@ def scan_edgar_forms(days=7, today=None, fetch=None, limit=20):
                         "source_level": "1 — першоджерело SEC EDGAR",
                         "source": f"SEC EDGAR {form}, подано {h['filed']}, CIK {h['cik']}"})
             if len(out) >= limit:
+                logger.warning("edgar form scan truncated at limit=%s; "
+                               "more candidates may exist", limit)
                 return out
+    if failures == len(EDGAR_FORM_QUERIES):
+        # Total failure must not look like "no candidates" (2 Jan audit).
+        raise RuntimeError("edgar form scan: all queries failed")
     return out
 
 
@@ -286,17 +292,35 @@ def parse_clinical_studies(payload, today=None, horizon_days=365):
 
 
 def fetch_clinical(today=None, http_get=None, phases=("PHASE3", "PHASE2")):
-    """Live ClinicalTrials.gov fetch; [] on any failure, named in log."""
+    """Live ClinicalTrials.gov fetch, deduped by NCT id.
+
+    Phase 2 and phase 3 queries overlap (a PHASE2/PHASE3 study is in
+    both), so the same NCT id must appear once; first occurrence
+    (phase 3 query) wins. Raises if every phase query fails, so a
+    dead source never looks like "no studies".
+    """
     if http_get is None:
         import requests
         http_get = lambda url: requests.get(url, timeout=30).json()  # noqa: E731
-    out = []
+    out, seen, failures = [], set(), 0
     for phase in phases:
         try:
-            out.extend(parse_clinical_studies(
-                http_get(clinical_query_url(phase)), today=today))
+            studies = parse_clinical_studies(
+                http_get(clinical_query_url(phase)), today=today)
         except Exception:
             logger.exception("clinical fetch failed %s", phase)
+            failures += 1
+            continue
+        for study in studies:
+            key = study.get("nct") or (study.get("company", ""),
+                                        study.get("title", ""),
+                                        study.get("event_date", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(study)
+    if phases and failures == len(phases):
+        raise RuntimeError("clinical fetch: all phase queries failed")
     return out
 
 
@@ -376,12 +400,26 @@ def scan_uk_takeovers(search=None, today=None):
     today = today or date.today()
     if search is None:
         from core.search import search_web as search
+    query = ("UK possible offer Rule 2.6 deadline announcement "
+             f"{today.year}")
     try:
-        result = search("UK possible offer Rule 2.6 deadline announcement "
-                        f"{today.year}", max_results=6)
+        # Adapter: search_web accepts max_results today, but a search
+        # callable without it must not die silently into "zero offers".
+        import inspect
+        params = inspect.signature(search).parameters
+        if "max_results" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in params.values()):
+            result = search(query, max_results=6)
+        else:
+            result = search(query)
     except Exception:
         logger.exception("uk takeover search failed")
-        return []
+        raise
+    if result is None:
+        # search_web returns None when unavailable (no key / failure):
+        # that is a failed source, not zero possible offers.
+        raise RuntimeError("uk takeover search unavailable (None result)")
     out = []
     for block in re.split(r"\n{2,}", result or ""):
         parsed = parse_possible_offer(block)
@@ -402,44 +440,79 @@ _NS, _KEY = "advanced_events", "last_weekly_scan"
 
 
 def _state():
+    """Per-source scan state dict; {} when absent/unreadable.
+
+    Legacy state was a bare date string meaning "scanned that day";
+    it is read as complete for that date so upgrading does not
+    rescan a Monday already done.
+    """
     try:
         from core.db import get_core_memory
         for row in get_core_memory(_NS):
             if row.get("key") == _KEY:
-                return row["value"]
+                value = row["value"]
+                if isinstance(value, str) and value.startswith("{"):
+                    return json.loads(value)
+                if value:
+                    return {"date": str(value), "sources": {},
+                            "record": "ok", "legacy": True}
     except Exception:
         logger.exception("advanced events state unreadable")
-    return ""
+    return {}
 
 
-def _save(value):
+def _save(state):
     try:
         from core.db import update_core_memory
-        update_core_memory(_NS, _KEY, value, source="advanced_events",
-                           confidence=1.0)
+        update_core_memory(_NS, _KEY, json.dumps(state),
+                           source="advanced_events", confidence=1.0)
     except Exception:
         logger.exception("advanced events state write failed")
 
 
+def _scan_complete(state, today):
+    """True only when every source and the journal write succeeded
+    today; a failed source leaves the day retryable."""
+    if state.get("date") != today.isoformat():
+        return False
+    if state.get("legacy"):
+        return True
+    sources = state.get("sources") or {}
+    return (all(sources.get(name) == "ok"
+                for name in ("edgar", "clinical", "uk"))
+            and state.get("record") in ("ok", "none"))
+
+
 def weekly_advanced_scan(today=None, force=False, edgar=None,
-                         clinical=None, uk=None):
+                         clinical=None, uk=None, record=None):
     """Monday: EDGAR forms + clinical calendar + UK possible offers.
 
-    Report-only text; journal recording stays with the existing
-    monitor's sheet write (record_candidates) so there is one write
-    path, deduped and read back. No buy verdict.
+    Candidates are recorded in the «Події — монітор» journal via the
+    existing monitor's verified write (record_candidates, deduped,
+    read back) — chat text alone would lose them. Each source's
+    success/failure is kept in state; only a fully successful day
+    suppresses a retry, so a total source failure never marks the
+    day scanned. No buy verdict.
     """
     today = today or date.today()
     if not force and today.weekday() != 0:
         return ""
-    if not force and _state() == today.isoformat():
+    if not force and _scan_complete(_state(), today):
         return ""
-    sections = []
-    try:
-        forms = (edgar or scan_edgar_forms)(today=today)
-    except Exception:
-        logger.exception("advanced edgar scan failed")
-        forms = []
+    sections, status, candidates = [], {}, []
+
+    def run_source(name, fn):
+        try:
+            result = fn(today=today)
+        except Exception:
+            logger.exception("advanced %s scan failed", name)
+            status[name] = "failed"
+            return []
+        status[name] = "ok"
+        return result or []
+
+    forms = run_source("edgar", edgar or scan_edgar_forms)
+    candidates.extend(forms)
     if forms:
         lines = [f"📅 Розширений монітор подій (EDGAR форми): кандидатів {len(forms)}."]
         for c in forms:
@@ -449,11 +522,8 @@ def weekly_advanced_scan(today=None, force=False, edgar=None,
                 f"{FALSIFICATION.get(c.get('family',''), NO_DATA)}. "
                 f"Джерело: {c['source']}")
         sections.append("\n".join(lines))
-    try:
-        studies = (clinical or fetch_clinical)(today=today)
-    except Exception:
-        logger.exception("advanced clinical scan failed")
-        studies = []
+    studies = run_source("clinical", clinical or fetch_clinical)
+    candidates.extend(studies)
     if studies:
         lines = [f"🧬 Клінічний календар (фаза 2/3, primary completion "
                  f"у межах року): {len(studies)} досліджень. "
@@ -464,19 +534,35 @@ def weekly_advanced_scan(today=None, force=False, edgar=None,
                 f"primary completion {s['event_window']} "
                 f"({s['date_certainty']}). {s['source']}")
         sections.append("\n".join(lines))
-    try:
-        offers = (uk or scan_uk_takeovers)(today=today)
-    except Exception:
-        logger.exception("advanced uk scan failed")
-        offers = []
+    offers = run_source("uk", uk or scan_uk_takeovers)
+    candidates.extend(offers)
     if offers:
         lines = [f"🇬🇧 UK possible offers (Rule 2.6): {len(offers)}."]
         for o in offers:
             lines.append(f"• дедлайн {o['event_date']} ({o['date_certainty']}). "
                          f"Лід із пошуку, читати RNS: {o['source']}")
         sections.append("\n".join(lines))
-    if not force:
-        _save(today.isoformat())
+
+    failed = [name for name, st in status.items() if st != "ok"]
+    if failed:
+        sections.append("⚠️ Джерела не відповіли: " + ", ".join(failed)
+                        + ". Це не «кандидатів нема» — скан можна "
+                          "повторити сьогодні.")
+    record_status = "none"
+    if candidates:
+        if record is None:
+            from core.event_monitor import record_candidates as record
+        try:
+            written, err = record(candidates, today=today)
+        except Exception as exc:
+            written, err = 0, str(exc)[:150]
+        record_status = "failed" if err else "ok"
+        sections.append(
+            f"Журнал «Події — монітор»: кандидатів {len(candidates)}, "
+            f"записано і підтверджено перечитуванням {written}"
+            + (f", запис не вдався: {err}" if err else "") + ".")
+    _save({"date": today.isoformat(), "sources": status,
+           "record": record_status})
     if not sections:
         return ""
     sections.append("Кандидати неперевірені, читати першоджерело. "

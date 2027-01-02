@@ -383,7 +383,11 @@ def _journal_values(c, today=None):
 
 def build_row(c, today=None):
     day = (today or date.today()).isoformat()
-    return [day, c["event"], c["company"], c["ticker"], c.get("event_date") or c.get("filed", ""),
+    # Advanced candidates may have no ticker/company yet (clinical
+    # sponsor unmapped, UK snippet lead): empty stays empty, never
+    # guessed, and must not crash the journal write.
+    return [day, c.get("event", ""), c.get("company", ""),
+            c.get("ticker", ""), c.get("event_date") or c.get("filed", ""),
             c.get("forced_shares") or "нема даних",
             "нема даних",  # float unknown from snippet; never guessed
             round(c["days_of_volume"], 2)
@@ -402,13 +406,62 @@ def build_row(c, today=None):
             c.get("expected_value_pct","нема даних"),
             c.get("annualized_ev_pct","нема даних")] + _journal_values(c, today)
 
+def _row_identity(values_row):
+    """Dedupe identity from a written row: ticker, event, event
+    date, company, source. Ticker+event+date alone collides for
+    tickerless advanced candidates (clinical NCT source URL and
+    UK snippet source keep them distinct)."""
+    row = list(values_row) + [""] * 14
+    return (row[3], row[1], row[4], row[2], row[13])
+
+
+def _candidate_identity(c):
+    return (c.get("ticker", ""), c.get("event", ""),
+            c.get("event_date") or c.get("filed", ""),
+            c.get("company", ""), c.get("source", ""))
+
+
+def _ensure_tab_and_columns(sheet_id, token, http):
+    """Create «Події — монітор» if absent and widen its grid to the
+    full HEADER width BEFORE any A1:AN read/write: writing column
+    AN into a 23/26-column grid is rejected by Sheets."""
+    meta = http("GET", f"https://sheets.googleapis.com/v4/spreadsheets/"
+                       f"{sheet_id}?fields=sheets.properties"
+                       f"(sheetId,title,gridProperties)", token)
+    props = None
+    for sheet in meta.get("sheets", []):
+        if sheet.get("properties", {}).get("title") == TAB:
+            props = sheet["properties"]
+            break
+    if props is None:
+        http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
+                     f"{sheet_id}:batchUpdate", token,
+             {"requests": [{"addSheet": {"properties": {
+                 "title": TAB,
+                 "gridProperties": {"columnCount": len(HEADER)}}}}]})
+        rng = quote(f"{TAB}!A1:{_LAST_COL}1", safe="")
+        http("PUT", f"https://sheets.googleapis.com/v4/spreadsheets/"
+                    f"{sheet_id}/values/{rng}?valueInputOption=USER_ENTERED",
+             token, {"values": [HEADER]})
+        return
+    grid = props.get("gridProperties") or {}
+    columns = grid.get("columnCount")
+    if props.get("sheetId") is not None and columns is not None \
+            and int(columns) < len(HEADER):
+        http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
+                     f"{sheet_id}:batchUpdate", token,
+             {"requests": [{"appendDimension": {
+                 "sheetId": props["sheetId"], "dimension": "COLUMNS",
+                 "length": len(HEADER) - int(columns)}}]})
+
+
 def record_candidates(candidates, today=None, sheet_api=None, http=None):
     """Append candidates, then REREAD and count only verified rows.
 
     23 Dec lesson: agent claimed 6 recorded, only 1 confirmed. Return
     (verified_new_count, error); unconfirmed rows are named in error,
-    never counted. Dedupe key is ticker+event+event_date, matching
-    what build_row actually writes in column E.
+    never counted. Dedupe identity is ticker+event+event_date+
+    company+source, matching what build_row writes.
     """
     if sheet_api is None or http is None:
         from core.special_situations import _sheet_api, _http
@@ -416,16 +469,7 @@ def record_candidates(candidates, today=None, sheet_api=None, http=None):
     sheet_id, token, err = sheet_api()
     if err:
         return 0, err
-    meta = http("GET", f"https://sheets.googleapis.com/v4/spreadsheets/"
-                       f"{sheet_id}?fields=sheets.properties.title", token)
-    if TAB not in [x["properties"]["title"] for x in meta.get("sheets", [])]:
-        http("POST", f"https://sheets.googleapis.com/v4/spreadsheets/"
-                     f"{sheet_id}:batchUpdate", token,
-             {"requests": [{"addSheet": {"properties": {"title": TAB}}}]})
-        rng = quote(f"{TAB}!A1:{_LAST_COL}1", safe="")
-        http("PUT", f"https://sheets.googleapis.com/v4/spreadsheets/"
-                    f"{sheet_id}/values/{rng}?valueInputOption=USER_ENTERED",
-             token, {"values": [HEADER]})
+    _ensure_tab_and_columns(sheet_id, token, http)
     rng = quote(f"{TAB}!A1:{_LAST_COL}500", safe="")
     values_url = (f"https://sheets.googleapis.com/v4/spreadsheets/"
                   f"{sheet_id}/values/{rng}")
@@ -438,10 +482,9 @@ def record_candidates(candidates, today=None, sheet_api=None, http=None):
                     f"{sheet_id}/values/{rng}?valueInputOption=USER_ENTERED",
              token, {"values": [HEADER]})
         values = http("GET", values_url, token).get("values", [])
-    existing = {(v[3], v[1], v[4]) for v in values[1:] if len(v) > 4}
+    existing = {_row_identity(v) for v in values[1:] if len(v) > 4}
     fresh = [c for c in candidates
-             if (c["ticker"], c["event"],
-                 c.get("event_date") or c.get("filed", "")) not in existing]
+             if _candidate_identity(c) not in existing]
     if not fresh:
         return 0, ""
     rows = [build_row(c, today) for c in fresh]
@@ -449,11 +492,10 @@ def record_candidates(candidates, today=None, sheet_api=None, http=None):
                  f"?valueInputOption=RAW&insertDataOption=INSERT_ROWS",
          token, {"values": rows})
     after = http("GET", values_url, token).get("values", [])
-    present = {(v[3], v[1], v[4]) for v in after[1:] if len(v) > 4}
-    verified = [c for c in fresh
-                if (c["ticker"], c["event"],
-                    c.get("event_date") or c.get("filed", "")) in present]
-    missing = [c["ticker"] for c in fresh if c not in verified]
+    present = {_row_identity(v) for v in after[1:] if len(v) > 4}
+    verified = [c for c in fresh if _candidate_identity(c) in present]
+    missing = [c.get("ticker") or c.get("company") or c.get("event", "?")
+               for c in fresh if c not in verified]
     err = ("запис не підтверджено перечитуванням: " + ", ".join(missing)
            if missing else "")
     return len(verified), err
