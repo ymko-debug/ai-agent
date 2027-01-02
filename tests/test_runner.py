@@ -211,7 +211,7 @@ def test_every_write_tool_passes_claim_guard_on_success():
     assert _WRITE_TOOLS is WRITE_TOOLS
     names = {t["function"]["name"] for t in TOOLS}
     write_looking = {n for n in names if n.startswith(
-        ("record_", "write_", "edit_", "move_", "delete_", "add_"))}
+        ("record_", "write_", "edit_", "create_", "move_", "delete_", "add_"))}
     write_looking.add("check_special_spreads")  # refreshes rows in place
     assert write_looking <= WRITE_TOOLS, write_looking - WRITE_TOOLS
     for name in sorted(WRITE_TOOLS):

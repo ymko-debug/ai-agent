@@ -194,6 +194,108 @@ def read_rows(file=None, tab=None) -> tuple[bool, str]:
         return False, str(e)[:200]
 
 
+_TAB_TITLE_FORBIDDEN = set("[]:*?/\\!")
+
+
+def _validate_tab_title(tab) -> str:
+    """Error message, or '' for a title Sheets will accept as a tab.
+
+    Bounded like edit_sheet: one plain title, no range syntax, so the
+    model can create exactly the named tab and nothing else."""
+    if not isinstance(tab, str) or not tab.strip():
+        return "не вказано назву вкладки"
+    title = tab.strip()
+    if len(title) > 100:
+        return "назва вкладки довша за 100 символів"
+    bad = sorted(set(title) & _TAB_TITLE_FORBIDDEN)
+    if bad:
+        return ("назва вкладки не може містити символи "
+                + " ".join(bad))
+    if title.startswith("'") or title.endswith("'"):
+        return "назва вкладки не може починатися чи закінчуватися на '"
+    return ""
+
+
+def _tab_properties(client, sheet_id, headers):
+    """[(title, index)] of the file's tabs, or None on API failure."""
+    url = (f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
+           "?fields=sheets.properties(sheetId,title,index)")
+    r = client.get(url, headers=headers)
+    if r.status_code != 200:
+        return None
+    out = []
+    for sh in r.json().get("sheets", []):
+        props = sh.get("properties", {})
+        out.append((props.get("title", ""), props.get("index")))
+    return out
+
+
+def create_sheet_tab(tab, file=None):
+    """Create one tab in an allowlisted file if it does not exist yet.
+
+    2 Jan 2027: «Розклад звітів» did not exist, edit_sheet/read_rows
+    got Sheets API 400, and no tool could create the tab, so the task
+    stopped for a human. Idempotent: an existing tab is reported as
+    already there, nothing is written. Success only after re-reading
+    the tab list and finding the title in it. Fill the new tab with
+    edit_sheet (its whole-tab verification then applies as usual)."""
+    error = _validate_tab_title(tab)
+    if error:
+        return False, error
+    title = tab.strip()
+    name, sheet_id, error = resolve_sheet_file(file)
+    if error:
+        return False, error
+    from core.sheet_thresholds import _credentials_info
+    info = _credentials_info()
+    if info is None:
+        return False, "немає GOOGLE_SERVICE_ACCOUNT_JSON"
+    try:
+        from google.auth.transport.requests import Request
+        from google.oauth2 import service_account
+        creds = service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        creds.refresh(Request())
+        headers = {"Authorization": f"Bearer {creds.token}"}
+        proxy = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+        with httpx.Client(timeout=20, proxy=proxy) as c:
+            tabs = _tab_properties(c, sheet_id, headers)
+            if tabs is None:
+                return False, (f"не створюю: список вкладок файла «{name}» "
+                               "не прочитався. Скажи Руслані чесно.")
+            for existing, index in tabs:
+                if existing == title:
+                    return True, (f"вкладка «{title}» у файлі «{name}» уже "
+                                  f"існує (позиція {index}), нічого не "
+                                  "створював, перевірено списком вкладок")
+            url = (f"https://sheets.googleapis.com/v4/spreadsheets/"
+                   f"{sheet_id}:batchUpdate")
+            r = c.post(url, headers=headers, json={"requests": [
+                {"addSheet": {"properties": {
+                    "title": title,
+                    "gridProperties": {"rowCount": 1000,
+                                       "columnCount": 26}}}}]})
+            if r.status_code != 200:
+                return False, f"Sheets API {r.status_code}: {r.text[:200]}"
+            tabs = _tab_properties(c, sheet_id, headers)
+        if tabs is None:
+            return False, (f"створення вкладки «{title}» у файлі «{name}» "
+                           "НЕ підтвердилося: список вкладок не "
+                           "перечитався. Скажи Руслані чесно.")
+        for existing, index in tabs:
+            if existing == title:
+                return True, (f"створено вкладку «{title}» у файлі «{name}» "
+                              f"(позиція {index}), перевірено перечитуванням "
+                              "списку вкладок. Тепер заповни її через "
+                              "edit_sheet і покажи read-back.")
+        return False, (f"створення вкладки «{title}» у файлі «{name}» НЕ "
+                       "підтвердилося: у перечитаному списку вкладок її "
+                       "нема. Скажи Руслані чесно.")
+    except Exception as e:
+        logger.warning("sheet tab create failed: %s", e)
+        return False, str(e)[:200]
+
+
 NCAV_TAB = "Аркуш1"
 # Country sections on the NCAV tab, in sheet order. A block belongs under
 # its section header; the legend always stays last.

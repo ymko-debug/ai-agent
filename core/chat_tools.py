@@ -106,6 +106,9 @@ TOOLS = [
  {"type":"function","function":{"name":"edit_sheet",
   "description":"Write values into a small explicit range of one of Ruslana's Google Sheets (e.g. move/repair blocks, fix cells, add journal columns). values is a list of rows, each a list of cells, shape exactly matching range_a1; formulas are refused. file is a NAME from the allowlist only ('головна' default, 'паперовий портфель' for the separate paper-portfolio file, or 'net-net' for the screening file «Net-net — ранній Баффет», where 'Відсів агента' lives -- fill screening gaps there, not in the main file); never pass a spreadsheet ID, other files are refused. Before writing it reads the WHOLE tab, after writing it re-reads the whole tab and verifies the full content: the edited range cell by cell and everything outside it unchanged; success is reported only then, with the whole tab shown with row numbers so a stale row outside the range is visible, not hidden.",
   "parameters":{"type":"object","properties":{"tab":{"type":"string"},"range_a1":{"type":"string"},"values":{"type":"array","items":{"type":"array","items":{"type":"string"}}},"file":{"type":"string","enum":["головна","паперовий портфель","net-net"]}},"required":["tab","range_a1","values"]}}},
+ {"type":"function","function":{"name":"create_sheet_tab",
+  "description":"Create one new tab in one of Ruslana's Google Sheets when the tab a task needs does not exist yet (edit_sheet/read_screening_sheet answer Sheets API 400 for a missing tab). file is a NAME from the allowlist only ('головна' default, 'паперовий портфель', 'net-net'); never pass a spreadsheet ID. Idempotent: an existing tab is reported as already there, nothing written. Creation is verified by re-reading the tab list; then fill the tab with edit_sheet and show the read-back. Never ask Ruslana to create a tab by hand.",
+  "parameters":{"type":"object","properties":{"tab":{"type":"string"},"file":{"type":"string","enum":["головна","паперовий портфель","net-net"]}},"required":["tab"]}}},
  {"type":"function","function":{"name":"run_in_sandbox",
   "description":"Run Python code in an isolated E2B sandbox (fresh machine per call, 60s limit, no internet) and get stdout/stderr/result/error back. Use to reproduce an error, test a fix, or check a calculation before claiming it works - pass test/fake data inside the code. The sandbox has NO access to API keys, the Google Sheet or Telegram, and nothing you run there changes the main code: a patch to the main code is only with Ruslana's word, after you show her the change and the sandbox test result.",
   "parameters":{"type":"object","properties":{"code":{"type":"string","description":"self-contained Python code, print() what you want to see"},"timeout_seconds":{"type":"integer","description":"optional, max 60"}},"required":["code"]}}},
@@ -136,7 +139,7 @@ TOOLS = [
 WRITE_TOOLS = {"record_screening_result", "record_ncav_candidate",
                "record_company_case", "record_special_situation",
                "check_special_spreads", "edit_sheet", "move_ncav_block",
-               "delete_memory", "write_note", "write_skill",
+               "create_sheet_tab", "delete_memory", "write_note", "write_skill",
                "add_correction"}
 
 def _run(name: str, args: dict) -> str:
@@ -375,6 +378,11 @@ def _run_inner(name: str, args: dict) -> str:
             ok, msg = edit_sheet(str(args["tab"]), str(args["range_a1"]),
                                  args["values"], file=args.get("file"))
             return msg if ok else f"Редагування не вдалося: {msg}"
+        if name == "create_sheet_tab":
+            from core.sheet_results import create_sheet_tab
+            ok, msg = create_sheet_tab(str(args["tab"]),
+                                       file=args.get("file"))
+            return msg if ok else f"Створення вкладки не вдалося: {msg}"
         if name == "run_in_sandbox":
             from core.sandbox import run_in_sandbox
             return run_in_sandbox(str(args.get("code", "")),
